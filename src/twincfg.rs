@@ -396,6 +396,9 @@ pub struct DriftCfg {
     /// The real position, when the request leaves it out, comes from the newest `measured` report if it is at most this old.
     pub max_age_ms: u64,
     pub per_joint: BTreeMap<String, Threshold>,
+    /// The joints that turn without end (`continuous` in the robot file): their difference is the shortest way round, so 3.13 and
+    /// -3.13 rad are 0.02 rad apart and not 6.26.
+    pub continuous_joints: Vec<String>,
     /// A JSON Lines file with the observations that are not `ok` and the changes of level; empty: no file.
     pub log_file: String,
     pub max_log_bytes: u64,
@@ -410,6 +413,7 @@ impl Default for DriftCfg {
             alarm_after: 3,
             max_age_ms: 2_000,
             per_joint: BTreeMap::new(),
+            continuous_joints: Vec::new(),
             log_file: String::new(),
             max_log_bytes: 5 * 1024 * 1024,
             datalake: DatalakeCfg::default(),
@@ -523,6 +527,9 @@ impl TwinConfig {
         in_range("drift.alarm_after", r.alarm_after as u64, 1, 10_000)?;
         in_range("drift.max_age_ms", r.max_age_ms, 1, 3_600_000)?;
         in_range("drift.max_log_bytes", r.max_log_bytes, 1_024, 1 << 30)?;
+        for joint in &r.continuous_joints {
+            check_joint_name("drift.continuous_joints", joint)?;
+        }
         for (joint, t) in &r.per_joint {
             check_joint_name("drift.per_joint", joint)?;
             positive("drift.per_joint warn", t.warn)?;

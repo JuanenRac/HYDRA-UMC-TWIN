@@ -170,7 +170,10 @@ impl DriftMonitor {
             ));
         }
         let t = self.threshold(joint);
-        let error = real - simulated;
+        let mut error = real - simulated;
+        if self.cfg.continuous_joints.iter().any(|name| name == joint) {
+            error = error.sin().atan2(error.cos());
+        }
         let abs = error.abs();
         let alarm_after = self.cfg.alarm_after;
         let state = self.joints.entry(joint.to_string()).or_default();
@@ -551,6 +554,27 @@ mod tests {
 
     fn monitor() -> DriftMonitor {
         DriftMonitor::new(cfg(), None, None)
+    }
+
+    #[test]
+    fn a_joint_that_turns_without_end_is_compared_the_shortest_way_round() {
+        let mut m = DriftMonitor::new(
+            DriftCfg {
+                continuous_joints: vec!["wrist".to_string()],
+                ..cfg()
+            },
+            None,
+            None,
+        );
+        for stamp in 1..=3 {
+            let wrapped = m.observe("wrist", 3.135, -3.135, stamp).unwrap();
+            assert_eq!(wrapped.level, Level::Ok, "{}", wrapped.error);
+            // a joint that is not on the list keeps the plain difference
+            let plain = m.observe("elbow", 3.135, -3.135, stamp).unwrap();
+            assert!(plain.error > 6.0);
+        }
+        let apart = m.observe("wrist", 1.0, -1.0, 4).unwrap();
+        assert!((apart.error - 2.0).abs() < 1e-9);
     }
 
     #[test]

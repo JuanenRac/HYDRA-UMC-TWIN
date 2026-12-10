@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **A joint that turns without end no longer raises a false drift alarm:** list it in `drift.continuous_joints` and its difference is the shortest way round, so 3.13 and -3.13 rad are 0.02 rad apart and not 6.26.
+
 ## [0.2.1] - Install on the CM5 again
 
 - **The program installs on the CM5 again:** it is built with Rust 1.85, the compiler of Debian trixie that the installer uses on the device. The SHA-2 digest stays at its new major, on the last release that builds with 1.85 (0.11.0); the minimum Rust version of the crate is 1.85 again and CI builds, lints and tests with it.

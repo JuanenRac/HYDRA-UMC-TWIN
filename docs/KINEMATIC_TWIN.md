@@ -37,7 +37,7 @@ Every field is optional and an unknown field is an error. The paths are relative
   "dryrun": { "timeout_ms": 10000, "max_samples": 512, "validity_ms": 5000,
               "require_collision_check": true, "fail_on_warning": true },
   "drift":  { "warn": 0.02, "alarm": 0.05, "alarm_after": 3, "max_age_ms": 2000,
-              "per_joint": { "wrist": { "warn": 0.05, "alarm": 0.1 } },
+              "per_joint": { "wrist": { "warn": 0.05, "alarm": 0.1 } }, "continuous_joints": [],
               "log_file": "drift.jsonl", "max_log_bytes": 5242880,
               "datalake": { "url": "http://127.0.0.1:8095", "source_id": "twin-arm-1", "kind": "twin_drift",
                             "token_file": "datalake.token", "queue": 256, "timeout_ms": 2000, "allow_remote": false,
@@ -124,7 +124,10 @@ POST /drift/observe        {"joint": "shoulder", "real": 0.53, "simulated": 0.50
 
 `real` and `simulated` may be left out: the real position then comes from the newest `measured` report of the twin (at most `drift.max_age_ms`
 old, else `409`) and the simulated one from the simulated robot of `--sim-config` (else `409`). The difference is classified with `drift.warn`
-and `drift.alarm` (per joint in `drift.per_joint`):
+and `drift.alarm` (per joint in `drift.per_joint`). A joint listed in `drift.continuous_joints` turns without end, and its difference is the
+shortest way round (3.13 and -3.13 rad are 0.02 rad apart). The thresholds are in radians for a turning joint and in metres for a
+prismatic one: give a prismatic joint its own in `drift.per_joint`.
+
 
 * `ok`: below the warning threshold.
 * `warn`: at or above it.
