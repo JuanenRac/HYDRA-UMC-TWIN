@@ -969,6 +969,11 @@ pub fn run_with_extras(
 
 fn serve_loop(server: &Server, context: &Context) {
     for request in server.incoming_requests() {
+        let credential = context.extras.identity_key.is_some();
+        let Some(request) = crate::host_guard::screen(request, &server.server_addr(), credential)
+        else {
+            continue;
+        };
         handle_request(request, context);
     }
 }
@@ -1298,7 +1303,7 @@ mod tests {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .write_all(
-                b"POST /family-status HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                b"POST /family-status HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             )
             .unwrap();
         // The server may keep the connection open after a non-GET request, so
@@ -1712,7 +1717,7 @@ mod tests {
         assert_eq!(
             post_certify(
                 port,
-                &format!("{}Origin: http://evil.example\r\n", auth()),
+                &format!("{}Origin: http://localhost\r\n", auth()),
                 REPORT
             )
             .0,
@@ -1997,7 +2002,7 @@ mod tests {
         assert_eq!(post_state(port, &auth(), &bad_source).0, 400);
         let nan_name = state_body(1).replace("shoulder", "");
         assert_eq!(post_state(port, &auth(), &nan_name).0, 400);
-        let origin = format!("{}Origin: http://evil.example\r\n", auth());
+        let origin = format!("{}Origin: http://localhost\r\n", auth());
         assert_eq!(post_state(port, &origin, &state_body(1)).0, 403);
         assert_eq!(
             post_state(
@@ -2175,7 +2180,7 @@ mod tests {
         assert_eq!(
             post_predict(
                 port,
-                &format!("Origin: http://evil.example\r\n{}", auth()),
+                &format!("Origin: http://localhost\r\n{}", auth()),
                 r#"{"states":[{}]}"#
             )
             .0,

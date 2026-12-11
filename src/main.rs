@@ -25,6 +25,7 @@ mod family;
 mod health;
 #[allow(dead_code)] // only the HMAC of the signed token is used
 mod hmac;
+mod host_guard;
 mod joint_state;
 mod manifest;
 mod metrics;

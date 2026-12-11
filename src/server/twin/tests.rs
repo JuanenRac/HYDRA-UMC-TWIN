@@ -273,7 +273,7 @@ fn the_routes_that_are_on_need_the_token_and_refuse_browsers_and_bad_bodies() {
         .0,
         401
     );
-    let browser = format!("{}Origin: http://evil.example\r\n", auth());
+    let browser = format!("{}Origin: http://localhost\r\n", auth());
     assert_eq!(
         request(
             port,
@@ -693,7 +693,7 @@ fn a_state_of_a_vehicle_needs_the_token_is_kept_and_listed_and_a_bad_one_is_refu
     let json_head = "Content-Type: application/json\r\n";
     assert_eq!(request(port, "POST", "/twin/uav", json_head, &good).0, 401);
     assert_eq!(request(port, "GET", "/twin/uav", "", "").0, 401);
-    let browser = format!("{}Origin: http://evil.example\r\n", auth());
+    let browser = format!("{}Origin: http://localhost\r\n", auth());
     assert_eq!(request(port, "POST", "/twin/uav", &browser, &good).0, 403);
     let (status, body) = request(port, "POST", "/twin/uav", &auth(), &good);
     assert_eq!(status, 200, "{body}");
