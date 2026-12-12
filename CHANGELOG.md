@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **No path into a user profile in the changelog:** the notes of an earlier version quoted the workspace folder of one computer; they now say `<workspace-root>` or describe it.
+
 ## [0.2.2] - Hardening and fixes
 
 - **A web page can no longer use this service through the browser of its own machine:** with no token configured, a page opened on the same computer could point its domain at 127.0.0.1 (DNS rebinding) and read from and post to the API. While the service listens on loopback with no token, a request whose `Host` or `Origin` header does not name this machine now gets `421`; `HYDRA_UMC_TWIN_ALLOWED_HOSTS` lists other names to accept (comma separated). A service with a token is not affected.
@@ -168,7 +172,7 @@ All notable changes to this project are documented here.
 
 - `docs/CLI_REFERENCE.md`'s own real captured CLI/HTTP output examples
   named this machine's real local checkout path outright
-  (`C:\Users\juane\Documents\GitHub`) - replaced with `<workspace-root>`
+  (a path into a user profile) - replaced with `<workspace-root>`
   throughout, keeping every example's actual output format unchanged.
 
 ## [0.0.5]
