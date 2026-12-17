@@ -326,6 +326,38 @@ mod tests {
     }
 
     #[test]
+    fn every_refusal_says_what_is_wrong() {
+        assert_eq!(UavError::Invalid("nope".into()).to_string(), "nope");
+        assert!(UavError::Simulated
+            .to_string()
+            .contains("uav.accept_simulated"));
+        assert!(UavError::Stale { last_sequence: 7 }
+            .to_string()
+            .ends_with("(7)"));
+        assert!(UavError::TooManyVehicles
+            .to_string()
+            .contains("uav.max_vehicles"));
+    }
+
+    #[test]
+    fn a_state_with_too_many_joint_states_or_poses_is_refused() {
+        let r = route(4, 5_000);
+        let t0 = Instant::now();
+        let mut joints = state("uav-1", 1, 1.0, "real");
+        joints["joint_states"] = Value::Array(
+            (0..65)
+                .map(|i| json!({"name": format!("j{i}"), "position": 0.0}))
+                .collect(),
+        );
+        assert!(matches!(r.accept(joints, t0), Err(UavError::Invalid(_))));
+        let mut poses = state("uav-1", 1, 1.0, "real");
+        let one = poses["poses"][0].clone();
+        poses["poses"] = Value::Array(vec![one; 17]);
+        assert!(matches!(r.accept(poses, t0), Err(UavError::Invalid(_))));
+        assert!(r.snapshot(t0).is_empty());
+    }
+
+    #[test]
     fn the_number_of_vehicles_is_bounded_and_a_silent_one_gives_way() {
         let r = route(2, 1_000);
         let t0 = Instant::now();
