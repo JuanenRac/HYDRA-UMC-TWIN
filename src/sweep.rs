@@ -525,6 +525,41 @@ mod tests {
     }
 
     #[test]
+    fn numbers_that_are_not_finite_and_lists_that_are_too_long_are_refused() {
+        let nominal = SweepConfig {
+            parameters: vec![ParamSweep {
+                name: "mass".into(),
+                nominal: f64::NAN,
+                factors: vec![1.0],
+            }],
+            ..SweepConfig::default()
+        };
+        let why = nominal.validate().unwrap_err();
+        assert!(why.contains("nominal must be finite"), "{why}");
+        let offset = SweepConfig {
+            mount_offsets: vec![OffsetSweep {
+                axis: Axis::Yaw,
+                values: vec![f64::INFINITY],
+            }],
+            ..SweepConfig::default()
+        };
+        let why = offset.validate().unwrap_err();
+        assert!(why.contains("every value must be finite"), "{why}");
+        let many = SweepConfig {
+            parameters: (0..=MAX_VALUES)
+                .map(|i| ParamSweep {
+                    name: format!("p{i}"),
+                    nominal: 1.0,
+                    factors: vec![1.0],
+                })
+                .collect(),
+            ..SweepConfig::default()
+        };
+        let why = many.validate().unwrap_err();
+        assert!(why.contains("at most"), "{why}");
+    }
+
+    #[test]
     fn a_configuration_that_does_not_validate_runs_nothing() {
         let config = SweepConfig {
             seeds: 0,

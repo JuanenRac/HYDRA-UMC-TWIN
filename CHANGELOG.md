@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Tests of the refusals of the vehicle route and of the sweep, and a higher coverage floor:** the text of every vehicle refusal is tested, and so is a state with too many joint states or poses; a sweep with a nominal value or an offset that is not finite, or with more parameters than allowed, is tested to be refused. The floor of the line coverage goes from 94.3 to 94.7.
+
 ## [0.2.2] - Hardening and fixes
 
 - **The shared tool lock no longer names the removed workflow:** `tools/shared_tools.lock.json` drops `dashboard-dispatch.yml`, which is not part of the repository any more.
