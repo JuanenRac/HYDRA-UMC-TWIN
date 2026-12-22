@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.3] - Start-up and vehicle route refusal tests
 
 ### Added
 
