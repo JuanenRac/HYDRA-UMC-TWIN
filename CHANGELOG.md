@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- A stray control character that broke how a document is shown has been removed.
+
 ## [0.2.3] - Start-up and vehicle route refusal tests
 
 ### Added
