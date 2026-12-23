@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- A stray control character that broke how a document is shown has been removed.
+
+## [0.2.3] - Start-up and vehicle route refusal tests
+
 ### Added
 
 - **Tests of the binary when it starts:** integration tests that start `serve` on a free loopback port and read it over a real socket (the health route as it is configured, a route that does not exist, and the port closed once the node is stopped); no behaviour changes.
@@ -10,6 +14,7 @@
 
 ### Changed
 
+- The lock of the shared tools records the current text of `tools/status_lights.py` and `tools/universal_readme_check.py`.
 - The name and e-mail of the author are now in the file headers.
 
 - **The shared project tool is refreshed:** `doctor` counts a CHANGELOG note written right under the version heading, and the ecosystem release check reports a clear problem when `repositories` is not a list.
