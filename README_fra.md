@@ -127,6 +127,16 @@ flowchart TB
 
 **Contrats vérifiés avec JSON Schema.** `validate-state FICHIER` vérifie un état du jumeau (le contrat `TwinState` du SDK : états des articulations, poses nommées, instant, repère et indication `real` ou `simulated`) contre son schéma, et refuse un quaternion de pose de longueur différente de 1 ainsi qu'une articulation nommée deux fois. Le manifeste d'un enfant qui déclare `schema_version` est validé contre le schéma de manifeste de projet du SDK avec la crate `jsonschema` (Draft 2020-12, formats vérifiés) ; les deux schémas sont embarqués dans `schemas/`.
 
+## 🖼️ Captures d'écran
+
+Capturées sur un banc d'essai avec des données d'exemple fictives et sans installation réelle derrière.
+
+<p align="center">
+  <img src="images/screenshots/sweep.png" alt="Balayage de prise et dépose" width="100%">
+</p>
+
+<p align="center"><em>`sweep` exécute un petit modèle de prise et dépose avec différents paramètres et donne le taux de réussite de chacun ; c'est un modèle, pas une mesure sur un robot.</em></p>
+
 ## 🔒 Sécurité et protection
 
 | Menace | Défense | Où |
@@ -260,7 +270,7 @@ HYDRA-UMC-TWIN/
 │   └── main.rs                      Point d'entrée + vrais sous-commandes `family-status`/`family-sync`
 ├── schemas/                         schémas JSON des contrats du SDK embarqués
 ├── docs/                            Documentation et réglage physique
-├── images/                          Médias et diagrammes
+├── images/                          Bannière et captures du README
 ├── systemd/                         unité de service
 ├── tests/                           cli_modes.rs : les contrôles de la famille, la validation d'état, les refus de démarrage de serve et la génération de clés vus par l'appelant
 ├── tools/                           outils du projet et vérifications de la CI

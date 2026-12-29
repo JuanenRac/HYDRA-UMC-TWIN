@@ -127,6 +127,16 @@ flowchart TB
 
 **Contracts checked with JSON Schema.** `validate-state FILE` checks a twin state (the `TwinState` contract of the SDK: joint states, named poses, instant, frame and whether the state is `real` or `simulated`) against its schema, and refuses a pose quaternion that is not of unit length and a joint named twice. The manifest of a child that declares a `schema_version` is validated against the project manifest schema of the SDK with the `jsonschema` crate (Draft 2020-12, formats checked); both schemas are vendored under `schemas/`.
 
+## 🖼️ Screenshots
+
+Captured on a test bench with made-up sample data and no real installation behind them.
+
+<p align="center">
+  <img src="images/screenshots/sweep.png" alt="Pick and place sweep" width="100%">
+</p>
+
+<p align="center"><em>`sweep` runs a small model of a pick and place with different parameters and reports the pass rate of each; it is a model, not a measurement of a robot.</em></p>
+
 ## 🔒 Security & Safety
 
 | Threat | Defence | Where |
@@ -260,7 +270,7 @@ HYDRA-UMC-TWIN/
 │   └── main.rs                      Entry point + real `family-status`/`family-sync` subcommands
 ├── schemas/                         vendored JSON Schemas of the SDK contracts
 ├── docs/                            Documentation and physics tuning
-├── images/                          Media and diagrams
+├── images/                          README banner and screenshots
 ├── systemd/                         service unit
 ├── tests/                           cli_modes.rs: the family checks, state validation, serve start-up refusals and key generation as a caller sees them
 ├── tools/                           project tools and CI checks

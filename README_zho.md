@@ -127,6 +127,16 @@ flowchart TB
 
 **用 JSON Schema 校验的契约。** `validate-state 文件` 依据其模式校验孪生状态（SDK 的 `TwinState` 契约：关节状态、命名位姿、时刻、坐标系，以及状态是 `real` 还是 `simulated`），并拒绝长度不为 1 的位姿四元数和重名的关节。声明了 `schema_version` 的子项清单，会用 `jsonschema` crate（Draft 2020-12，校验格式）依据 SDK 的项目清单模式进行校验；两个模式都随附在 `schemas/` 中。
 
+## 🖼️ 屏幕截图
+
+在测试台上使用虚构的示例数据截取，背后没有真实的安装。
+
+<p align="center">
+  <img src="images/screenshots/sweep.png" alt="取放参数扫描" width="100%">
+</p>
+
+<p align="center"><em>`sweep` 用不同参数运行一个小型取放模型并给出各自的通过率；这是模型，不是对机器人的实测。</em></p>
+
 ## 🔒 安全与防护
 
 | 威胁 | 防御 | 位置 |
@@ -274,7 +284,7 @@ HYDRA-UMC-TWIN/
 │   └── main.rs                      入口点 + 真实的 `family-status`/`family-sync` 子命令
 ├── schemas/                         随附的 SDK 契约 JSON 模式
 ├── docs/                            文档与物理调参
-├── images/                          媒体与图表
+├── images/                          README 横幅和截图
 ├── systemd/                         服务单元
 ├── tests/                           cli_modes.rs: 从调用方看到的家族检查、状态验证、serve 启动拒绝和密钥生成
 ├── tools/                           项目工具和 CI 检查

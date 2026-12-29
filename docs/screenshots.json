@@ -1,0 +1,27 @@
+{
+  "screens": [
+    {
+      "file": "sweep.png",
+      "alt": {
+        "en": "Pick and place sweep",
+        "es": "Barrido de pick and place",
+        "fr": "Balayage de prise et dépose",
+        "it": "Scansione di pick and place",
+        "de": "Pick-and-Place-Durchlauf",
+        "zh": "取放参数扫描",
+        "ja": "ピックアンドプレースのスイープ",
+        "pt": "Varrimento de pick and place"
+      },
+      "caption": {
+        "en": "`sweep` runs a small model of a pick and place with different parameters and reports the pass rate of each; it is a model, not a measurement of a robot.",
+        "es": "`sweep` ejecuta un pequeño modelo de pick and place con distintos parámetros e informa del porcentaje de aciertos de cada uno; es un modelo, no una medida de un robot.",
+        "fr": "`sweep` exécute un petit modèle de prise et dépose avec différents paramètres et donne le taux de réussite de chacun ; c'est un modèle, pas une mesure sur un robot.",
+        "it": "`sweep` esegue un piccolo modello di pick and place con parametri diversi e riporta la percentuale di successo di ciascuno; è un modello, non una misura su un robot.",
+        "de": "`sweep` führt ein kleines Pick-and-Place-Modell mit verschiedenen Parametern aus und meldet die Erfolgsquote; es ist ein Modell, keine Messung an einem Roboter.",
+        "zh": "`sweep` 用不同参数运行一个小型取放模型并给出各自的通过率；这是模型，不是对机器人的实测。",
+        "ja": "`sweep` は小さなピックアンドプレースのモデルをさまざまな条件で実行し、合格率を示します。ロボットの実測ではなくモデルです。",
+        "pt": "`sweep` executa um pequeno modelo de pick and place com diferentes parâmetros e indica a taxa de sucesso de cada um; é um modelo, não uma medição de um robô."
+      }
+    }
+  ]
+}

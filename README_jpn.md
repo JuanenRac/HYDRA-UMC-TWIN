@@ -127,6 +127,16 @@ flowchart TB
 
 **JSON Schema で検証する契約。** `validate-state FILE` は、ツインの状態（SDK の `TwinState` 契約：関節状態、名前付きポーズ、時刻、座標系、状態が `real` か `simulated` か）をスキーマに照らして検証し、単位長でないポーズのクォータニオンや、同じ名前が 2 回出る関節を拒否します。`schema_version` を宣言する子のマニフェストは、`jsonschema` クレート（Draft 2020-12、フォーマット検証あり）で SDK のプロジェクトマニフェストスキーマに対して検証されます。両方のスキーマは `schemas/` に同梱されています。
 
+## 🖼️ スクリーンショット
+
+テストベンチで架空のサンプルデータを使って撮影したもので、実際の設備は接続されていません。
+
+<p align="center">
+  <img src="images/screenshots/sweep.png" alt="ピックアンドプレースのスイープ" width="100%">
+</p>
+
+<p align="center"><em>`sweep` は小さなピックアンドプレースのモデルをさまざまな条件で実行し、合格率を示します。ロボットの実測ではなくモデルです。</em></p>
+
 ## 🔒 セキュリティと安全
 
 | 脅威 | 防御 | 場所 |
@@ -284,7 +294,7 @@ HYDRA-UMC-TWIN/
 │   └── main.rs                      エントリポイント + 実際の `family-status`/`family-sync` サブコマンド
 ├── schemas/                         同梱した SDK 契約の JSON スキーマ
 ├── docs/                            ドキュメントと物理チューニング
-├── images/                          メディアと図表
+├── images/                          README のバナーとスクリーンショット
 ├── systemd/                         サービスユニット
 ├── tests/                           cli_modes.rs: 呼び出し側から見たファミリー確認、状態検証、serve の起動拒否、鍵生成
 ├── tools/                           プロジェクトのツールと CI の検査
