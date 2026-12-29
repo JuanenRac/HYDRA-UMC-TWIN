@@ -127,6 +127,16 @@ flowchart TB
 
 **Verträge mit JSON Schema geprüft.** `validate-state DATEI` prüft einen Twin-Zustand (den Vertrag `TwinState` des SDK: Gelenkzustände, benannte Posen, Zeitpunkt, Bezugssystem und ob der Zustand `real` oder `simulated` ist) gegen sein Schema und lehnt ein Posen-Quaternion ohne Einheitslänge und ein doppelt benanntes Gelenk ab. Das Manifest eines Kindes, das `schema_version` angibt, wird mit der Crate `jsonschema` (Draft 2020-12, Formate geprüft) gegen das Projektmanifest-Schema des SDK validiert; beide Schemas liegen unter `schemas/`.
 
+## 🖼️ Screenshots
+
+Aufgenommen auf einem Prüfstand mit erfundenen Beispieldaten und ohne eine echte Anlage dahinter.
+
+<p align="center">
+  <img src="images/screenshots/sweep.png" alt="Pick-and-Place-Durchlauf" width="100%">
+</p>
+
+<p align="center"><em>`sweep` führt ein kleines Pick-and-Place-Modell mit verschiedenen Parametern aus und meldet die Erfolgsquote; es ist ein Modell, keine Messung an einem Roboter.</em></p>
+
 ## 🔒 Sicherheit und Schutz
 
 | Bedrohung | Abwehr | Wo |
@@ -260,7 +270,7 @@ HYDRA-UMC-TWIN/
 │   └── main.rs                      Einstiegspunkt + echte `family-status`/`family-sync`-Subbefehle
 ├── schemas/                         mitgelieferte JSON-Schemas der SDK-Verträge
 ├── docs/                            Dokumentation und Physikanpassung
-├── images/                          Medien und Diagramme
+├── images/                          README-Banner und Screenshots
 ├── systemd/                         Dienst-Unit
 ├── tests/                           cli_modes.rs: die Familienprüfungen, die Zustandsprüfung, die Startverweigerungen von serve und die Schlüsselerzeugung aus Sicht des Aufrufers
 ├── tools/                           Projektwerkzeuge und CI-Prüfungen

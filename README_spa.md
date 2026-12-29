@@ -127,6 +127,16 @@ flowchart TB
 
 **Contratos comprobados con JSON Schema.** `validate-state FICHERO` comprueba un estado del gemelo (el contrato `TwinState` del SDK: estados de las articulaciones, poses con nombre, instante, marco y si el estado es `real` o `simulated`) contra su esquema, y rechaza un cuaternión de pose que no tenga longitud unidad y una articulación con nombre repetido. El manifiesto de un hijo que declara `schema_version` se valida contra el esquema de manifiesto de proyecto del SDK con la crate `jsonschema` (Draft 2020-12, formatos comprobados); ambos esquemas van incluidos en `schemas/`.
 
+## 🖼️ Capturas de pantalla
+
+Capturadas en un banco de pruebas con datos de ejemplo inventados y sin ninguna instalación real detrás.
+
+<p align="center">
+  <img src="images/screenshots/sweep.png" alt="Barrido de pick and place" width="100%">
+</p>
+
+<p align="center"><em>`sweep` ejecuta un pequeño modelo de pick and place con distintos parámetros e informa del porcentaje de aciertos de cada uno; es un modelo, no una medida de un robot.</em></p>
+
 ## 🔒 Seguridad y protección
 
 | Amenaza | Defensa | Dónde |
@@ -260,7 +270,7 @@ HYDRA-UMC-TWIN/
 │   └── main.rs                      Entry point + subcomandos reales `family-status`/`family-sync`
 ├── schemas/                         esquemas JSON de los contratos del SDK incluidos
 ├── docs/                            Documentación y ajuste de física
-├── images/                          Medios y diagramas
+├── images/                          Banner y capturas del README
 ├── systemd/                         unidad de servicio
 ├── tests/                           cli_modes.rs: las comprobaciones de la familia, la validación de estado, los rechazos de arranque de serve y la generación de claves tal como las ve quien llama
 ├── tools/                           herramientas del proyecto y comprobaciones del CI
