@@ -113,7 +113,7 @@ impl PoseRoute {
         let poses = self.poses(&positions)?;
         Ok(json!({
             "schema_version": "1.0",
-            "source": if simulated && used.iter().any(|(r, _)| r.source == StateSource::Simulated) { "simulated" } else { "real" },
+            "source": if simulated || used.iter().any(|(r, _)| r.source == StateSource::Simulated) { "simulated" } else { "real" },
             "robot_id": self.robot_id,
             "frame": "base",
             "timestamp_utc": rfc3339_utc(now_ms),
