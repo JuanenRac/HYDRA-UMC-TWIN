@@ -20,10 +20,10 @@ fn fake_checker(tag: &str, mode: &str) -> PathBuf {
         r#"#!/bin/sh
 mode={mode}
 case "$mode" in
-  clean) echo '{{"ok":true,"complete":true,"unchecked":[]}}'; exit 0 ;;
-  partial) echo '{{"ok":true,"complete":false,"unchecked":[]}}'; exit 0 ;;
-  broken) echo '{{"ok":false,"complete":true,"unchecked":[]}}'; exit 1 ;;
-  liar) echo '{{"ok":true,"complete":true,"unchecked":[]}}'; exit 1 ;;
+  clean) echo '{{"ok":true,"complete":true,"unchecked":[],"self_collision":{{"checked":true,"pairs_compared":1}}}}'; exit 0 ;;
+  partial) echo '{{"ok":true,"complete":false,"unchecked":[],"self_collision":{{"checked":true,"pairs_compared":1}}}}'; exit 0 ;;
+  broken) echo '{{"ok":false,"complete":true,"unchecked":[],"self_collision":{{"checked":true,"pairs_compared":1}}}}'; exit 1 ;;
+  liar) echo '{{"ok":true,"complete":true,"unchecked":[],"self_collision":{{"checked":true,"pairs_compared":1}}}}'; exit 1 ;;
   nojson) echo 'not json'; exit 0 ;;
   nofields) echo '{{"ok":true}}'; exit 0 ;;
   refuse) echo "check-trajectory: unknown joint zz" >&2; exit 2 ;;
@@ -49,6 +49,7 @@ fn dryrun_server(tag: &str, mode: &str, require_collision: bool, timeout_ms: u64
         crate::twincfg::DryRunCfg {
             timeout_ms,
             require_collision_check: require_collision,
+            require_start_position: false,
             ..Default::default()
         },
     );
@@ -204,4 +205,47 @@ fn the_verdict_speaks_the_language_asked() {
         english["verdict"], spanish["verdict"],
         "what a program reads stays English"
     );
+}
+
+#[test]
+fn a_pass_needs_the_robot_to_be_measured_where_the_trajectory_starts() {
+    for (tag, position, source, verdict) in [
+        ("near", 1.5, "measured", "pass"),
+        ("far", 0.0, "measured", "incomplete"),
+        ("ordered", 1.5, "commanded", "incomplete"),
+    ] {
+        let tag = format!("fd-start-{tag}");
+        let route = DryRunRoute::new(
+            fake_checker(&tag, "clean"),
+            urdf_file(&tag),
+            None,
+            "arm".into(),
+            crate::twincfg::DryRunCfg {
+                require_collision_check: false,
+                start_max_age_ms: 60_000,
+                ..Default::default()
+            },
+        );
+        let port = start(
+            Setup {
+                extras: Extras {
+                    dryrun: Some(route),
+                    ..Extras::default()
+                },
+                sim: false,
+                collision: false,
+            },
+            None,
+            &tag,
+        );
+        report(port, "shoulder", position, 1, source);
+        report(port, "elbow", 0.0, 1, source);
+        report(port, "wrist", 0.25, 1, "measured");
+        let (status, answer) = post(port, "/dryrun/trajectory", SWING);
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["verdict"], verdict, "{tag}: {answer}");
+        assert_eq!(answer["context"]["completed_joints"]["wrist"], 0.25);
+        assert_eq!(answer["context"]["urdf_sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(answer["context_signature"].as_str().unwrap().len(), 128);
+    }
 }

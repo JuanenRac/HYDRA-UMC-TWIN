@@ -461,6 +461,7 @@ fn http_post(
 
 impl DatalakeSink {
     /// Starts the thread that sends. `token` is the content of the token file, if there is one.
+    #[cfg(test)]
     pub fn start(cfg: &DatalakeCfg, token: Option<String>) -> Result<Self, String> {
         Self::start_with_ca(cfg, token, None)
     }

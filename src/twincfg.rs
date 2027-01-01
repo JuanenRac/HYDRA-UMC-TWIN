@@ -249,8 +249,17 @@ impl Default for PosesCfg {
 pub struct DryRunCfg {
     pub timeout_ms: u64,
     pub max_samples: usize,
-    /// How long a verdict is good for, from the moment it was issued.
+    /// How long a verdict is good for after the trajectory it was given for would have ended: it is valid from the moment it was
+    /// issued for the duration of the trajectory plus this margin.
     pub validity_ms: u64,
+    /// The longest trajectory a verdict is given for, from its first sample to its last.
+    pub max_duration_ms: u64,
+    /// With true (the default) a verdict is `pass` only if the present position of every joint of the first sample is known.
+    pub require_start_position: bool,
+    /// How far (radians or meters) the first sample may be from the present position.
+    pub start_tolerance: f64,
+    /// A report older than this (milliseconds since it arrived) is not the present position.
+    pub start_max_age_ms: u64,
     /// With true (the default) a verdict is `pass` only if the collision prediction also ran and found nothing.
     pub require_collision_check: bool,
     /// With true (the default) a predicted `warning` level (a zone entered only inside the margin) is not a `pass`.
@@ -263,6 +272,10 @@ impl Default for DryRunCfg {
             timeout_ms: 10_000,
             max_samples: 512,
             validity_ms: 5_000,
+            max_duration_ms: 600_000,
+            require_start_position: true,
+            start_tolerance: 0.05,
+            start_max_age_ms: 2_000,
             require_collision_check: true,
             fail_on_warning: true,
         }
@@ -518,6 +531,9 @@ impl TwinConfig {
         in_range("dryrun.timeout_ms", d.timeout_ms, 100, 120_000)?;
         in_range("dryrun.max_samples", d.max_samples as u64, 2, 4_096)?;
         in_range("dryrun.validity_ms", d.validity_ms, 100, 3_600_000)?;
+        in_range("dryrun.max_duration_ms", d.max_duration_ms, 100, 3_600_000)?;
+        in_range("dryrun.start_max_age_ms", d.start_max_age_ms, 1, 3_600_000)?;
+        positive("dryrun.start_tolerance", d.start_tolerance)?;
         let r = &self.drift;
         positive("drift.warn", r.warn)?;
         positive("drift.alarm", r.alarm)?;

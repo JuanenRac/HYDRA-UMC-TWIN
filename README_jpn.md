@@ -163,6 +163,7 @@ HTTP API の `?workspace=` による上書きは、既定では配信中のワ�
 | `--twin-config FILE` | none | 以下のルートの設定：URDF、鮮度、上限、ドリフトのしきい値、ログ、データレイク |
 | `--poses` | off | `GET /twin/poses` を有効にします（`--twin-config`、署名鍵、トークンが必要） |
 | `--dryrun` | off | 軌道に対する判定に署名する `POST /dryrun/trajectory` を有効にします |
+| `--accept-commanded-state` | off | 認証とドライランの合格に `commanded` の位置も受け付ける |
 | `--drift` | off | 実機とシミュレーションのドリフト監視 `POST /drift/observe` と `GET /drift` を有効にします |
 | `--drift-datalake` | off | 各ドリフト観測を HYDRA-UMC-DATALAKE にも送信します（ループバックアドレスへの平文 HTTP、または設定で指定した証明書を用いる HTTPS） |
 | `--uav-input` | off | 無人機の位置と姿勢を受け取る `POST /twin/uav` と `GET /twin/uav` を有効にします（`--twin-config`、署名鍵、トークンが必要） |
@@ -292,6 +293,7 @@ HYDRA-UMC-TWIN/
 │   ├── collision.rs                 衝突予測（`POST /predict/collision`、既定はオフ）：PHYSICS-REPLICA に問い合わせる、情報のみ
 │   ├── server.rs                    シンプルなJSON/HTTPサーフェス(tiny_http、ブロッキング、非同期ランタイムなし)
 │   └── main.rs                      エントリポイント + 実際の `family-status`/`family-sync` サブコマンド
+├── vendor/                          クライアントが占有できる量に上限を設けた tiny_http
 ├── schemas/                         同梱した SDK 契約の JSON スキーマ
 ├── docs/                            ドキュメントと物理チューニング
 ├── images/                          README のバナーとスクリーンショット

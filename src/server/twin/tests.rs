@@ -326,11 +326,23 @@ fn the_drift_of_a_real_joint_against_the_simulated_one_is_classified_and_summari
         None,
         "drift",
     );
-    // the simulated robot is the one the twin follows as measured: the same position is no drift
+    // the simulated robot is not the real one: its own position is never taken as the measured one
     assert_eq!(
         request(port, "POST", "/sim/step", &auth(), r#"{"seconds":0.01}"#).0,
         200
     );
+    assert_eq!(
+        request(
+            port,
+            "POST",
+            "/drift/observe",
+            &auth(),
+            r#"{"joint":"elbow"}"#
+        )
+        .0,
+        409
+    );
+    report(port, "elbow", 0.5, 1, "measured");
     let (status, body) = request(
         port,
         "POST",
@@ -496,6 +508,7 @@ fn dryrun_extras(binary: PathBuf, tag: &str, require_collision: bool) -> Extras 
             crate::twincfg::DryRunCfg {
                 timeout_ms: 20_000,
                 require_collision_check: require_collision,
+                require_start_position: false,
                 ..Default::default()
             },
         )),
@@ -554,7 +567,7 @@ fn a_trajectory_is_run_in_simulation_and_the_verdict_is_signed_and_bound_to_it()
     assert_eq!(verdict["nonce"].as_str().unwrap().len(), 32);
     assert_eq!(
         verdict["valid_until_ms"].as_u64().unwrap() - verdict["issued_at_ms"].as_u64().unwrap(),
-        5000
+        6000
     );
     let wanted = if verdict["verdict"] == "pass" {
         Say::VerdictPass

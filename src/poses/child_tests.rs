@@ -175,6 +175,14 @@ fn the_state_is_built_from_the_answer_of_the_child_and_says_where_it_came_from()
         route.twin_state(&reports, true, 0).unwrap()["source"],
         "simulated"
     );
+    // and so is a state that uses a simulated position, whether or not this service runs a simulator
+    let mixed = vec![
+        report("shoulder", 0.25, 5, 30, StateSource::Simulated),
+        report("elbow", -1.5, 10, 30, StateSource::Measured),
+    ];
+    let state = route.twin_state(&mixed, false, 0).unwrap();
+    assert_eq!(state["source"], "simulated");
+    assert_eq!(state["joint_states"][0]["reading"], "simulated");
 }
 
 #[test]

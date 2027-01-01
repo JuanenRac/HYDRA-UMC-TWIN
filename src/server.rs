@@ -218,7 +218,6 @@ fn read_post_allowed(
     max_bytes: u64,
     allowed: impl Fn(&tiny_http::Request, &Certifier) -> bool,
 ) -> Option<(tiny_http::Request, Vec<u8>)> {
-    use std::io::Read;
     let Some(certifier) = certifier else {
         write_json(
             request,
@@ -272,20 +271,14 @@ fn read_post_allowed(
         );
         return None;
     }
-    let mut raw = Vec::new();
-    if request
-        .as_reader()
-        .take(max_bytes + 1)
-        .read_to_end(&mut raw)
-        .is_err()
-    {
+    let Ok(raw) = read_within(request.as_reader(), max_bytes + 1, BODY_DEADLINE) else {
         write_json(
             request,
             400,
             &json!({"error": "could not read the request body"}),
         );
         return None;
-    }
+    };
     if raw.len() as u64 > max_bytes {
         write_json(
             request,
@@ -295,6 +288,32 @@ fn read_post_allowed(
         return None;
     }
     Some((request, raw))
+}
+
+/// The longest a request body may take to arrive, from its first byte to its last.
+const BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Reads at most `limit` bytes of a body and gives up once `deadline` has passed: a client that sends one byte now and then never
+/// keeps a thread for longer.
+fn read_within(
+    reader: &mut dyn std::io::Read,
+    limit: u64,
+    deadline: std::time::Duration,
+) -> std::io::Result<Vec<u8>> {
+    let started = std::time::Instant::now();
+    let mut out = Vec::new();
+    let mut buffer = [0; 8 * 1024];
+    while (out.len() as u64) < limit {
+        if started.elapsed() > deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let wanted = (limit - out.len() as u64).min(buffer.len() as u64) as usize;
+        match reader.read(&mut buffer[..wanted])? {
+            0 => break,
+            n => out.extend_from_slice(&buffer[..n]),
+        }
+    }
+    Ok(out)
 }
 
 fn handle_certify(request: tiny_http::Request, context: &Context) {
@@ -324,10 +343,20 @@ fn handle_certify(request: tiny_http::Request, context: &Context) {
                 &input.joint,
                 std::time::Duration::from_millis(max_age_ms),
                 std::time::Instant::now(),
+                context.extras.accept_commanded,
             );
         if let Err(reason) = fresh {
             write_json(request, 409, &json!({"error": reason}));
             return;
+        }
+    }
+    // a report that says "nothing in the way" is not signed when the prediction of this server says otherwise, or cannot say
+    if !input.collision_imminent {
+        if let Some(route) = context.collision.as_ref() {
+            if let Err((status, reason)) = own_prediction(context, route, &input) {
+                write_json(request, status, &json!({"error": reason}));
+                return;
+            }
         }
     }
     let issued_at_ms = std::time::SystemTime::now()
@@ -348,6 +377,67 @@ fn handle_certify(request: tiny_http::Request, context: &Context) {
         }
         Err(e) => write_json(request, 400, &json!({"error": e.to_string()})),
     }
+}
+
+/// The prediction of the server for the command of `input`: an error (status and reason) unless it finds the way clear.
+fn own_prediction(
+    context: &Context,
+    route: &crate::collision::CollisionRoute,
+    input: &RiskInput,
+) -> Result<(), (u16, String)> {
+    use crate::collision::CollisionError;
+    let mut states = vec![std::collections::BTreeMap::from([(
+        input.joint.clone(),
+        input.position,
+    )])];
+    let (reported, _) = with_start(context, route, &mut states);
+    let answer = route.predict(&states, &reported).map_err(|e| match e {
+        CollisionError::Busy => (
+            503,
+            "too many predictions are running; try again".to_string(),
+        ),
+        CollisionError::BadRequest(reason) => (400, reason),
+        CollisionError::Refused(reason) => (422, reason),
+        CollisionError::Timeout(ms) => (504, format!("the prediction did not end within {ms} ms")),
+        CollisionError::Unavailable(reason) => (502, reason),
+    })?;
+    if answer["collision"] == json!(false) {
+        Ok(())
+    } else {
+        Err((
+            409,
+            "the report says nothing is in the way, but the prediction of this server finds a contact".into(),
+        ))
+    }
+}
+
+/// With one state only, puts the present position of its joints in front of it, so that the way there is looked at and not only the
+/// posture at the end. Returns the reported positions and whether a path was formed.
+fn with_start(
+    context: &Context,
+    route: &crate::collision::CollisionRoute,
+    states: &mut Vec<std::collections::BTreeMap<String, f64>>,
+) -> (std::collections::BTreeMap<String, f64>, bool) {
+    let store = context.states.lock().unwrap_or_else(|p| p.into_inner());
+    let reported = store.positions();
+    if states.len() != 1 {
+        return (reported, states.len() > 1);
+    }
+    let now = std::time::Instant::now();
+    let start: std::collections::BTreeMap<String, f64> = states[0]
+        .keys()
+        .filter(|joint| {
+            route
+                .base_max_age()
+                .is_none_or(|limit| store.age(joint, now).is_some_and(|age| age <= limit))
+        })
+        .filter_map(|joint| Some((joint.clone(), *reported.get(joint)?)))
+        .collect();
+    let known = start.len() == states[0].len();
+    if known {
+        states.insert(0, start);
+    }
+    (reported, known)
 }
 
 /// The largest body of `POST /interlock/state`: one report is about a hundred bytes of JSON.
@@ -514,7 +604,7 @@ fn handle_predict_collision(request: tiny_http::Request, context: &Context) {
     else {
         return;
     };
-    let states = match route.parse_request(&raw) {
+    let mut states = match route.parse_request(&raw) {
         Ok(states) => states,
         Err(CollisionError::BadRequest(message)) => {
             write_json(request, 400, &json!({"error": message}));
@@ -523,10 +613,10 @@ fn handle_predict_collision(request: tiny_http::Request, context: &Context) {
         Err(_) => unreachable!("parsing only fails as a bad request"),
     };
     // A joint a state leaves out is taken from its last report: an old one says nothing about where the joint is now.
-    let (reported, stale) = {
+    let (stale, sources) = {
         let store = context.states.lock().unwrap_or_else(|p| p.into_inner());
         let stale = route.stale_base(&states, &store, std::time::Instant::now());
-        (store.positions(), stale)
+        (stale, store.sources())
     };
     if let Some(reason) = stale {
         write_json(
@@ -536,9 +626,12 @@ fn handle_predict_collision(request: tiny_http::Request, context: &Context) {
         );
         return;
     }
+    let (reported, path_checked) = with_start(context, route, &mut states);
     match route.predict(&states, &reported) {
         Ok(mut answer) => {
             answer["reported_joints"] = json!(reported.len());
+            answer["reported_sources"] = json!(sources);
+            answer["path_checked"] = json!(path_checked);
             write_json(request, 200, &answer);
         }
         Err(CollisionError::Busy) => write_json(
@@ -565,9 +658,11 @@ fn handle_predict_collision(request: tiny_http::Request, context: &Context) {
     }
 }
 
-/// How many requests are served at once. One request that is slow (a `?workspace=` on a network file system that does not answer, a
-/// client that sends its body one byte a minute) holds one worker, never the whole server.
+/// The number of `--workers`. The server keeps `THREADS_PER_WORKER` threads for each one, so a request that is slow (a `?workspace=`
+/// on a network file system that does not answer, a client that does not finish its body) holds one thread of the pool, never the whole
+/// server, and `GET /health` never waits for any of them.
 pub const DEFAULT_WORKERS: usize = 8;
+const THREADS_PER_WORKER: usize = 8;
 
 /// `GET /family-health`: the active probes of `health.rs`. They run a child binary and call a service, so the route exists only when
 /// the server is started with `--health-probes`, uses only what the configuration says (never a parameter of the request) and answers
@@ -638,8 +733,8 @@ impl SimRoute {
     }
 }
 
-/// Let `seconds` pass in the simulated robot and report where every joint is to the store of the real joints, as `measured`: the twin then
-/// follows the simulated robot the way it follows a real one, and `--require-fresh-state-ms` works the same.
+/// Let `seconds` pass in the simulated robot and report where every joint is to the store of the joints, as `simulated`: the twin then
+/// follows the simulated robot. The reports are `simulated`: they never count as a real position.
 fn sim_advance(
     context: &Context,
     seconds: f64,
@@ -668,13 +763,13 @@ fn sim_advance(
             position: joint.position,
             seq,
             stamp_ms: now_ms,
-            source: crate::joint_state::StateSource::Measured,
+            source: crate::joint_state::StateSource::Simulated,
         };
         if let Err(crate::joint_state::StateRejection::Stale { last_seq }) =
             states.accept(report(*seq), at)
         {
             // a report of the bridge in the same millisecond: go one past it
-            *seq = last_seq + 1;
+            *seq = last_seq.saturating_add(1);
             let _ = states.accept(report(*seq), at);
         }
     }
@@ -817,7 +912,7 @@ pub fn run_with_certifier(
     run_with_workers(server, workspace, strict_root, certifier, DEFAULT_WORKERS);
 }
 
-/// The same server with `workers` threads (at least one) taking requests from the one listening socket.
+/// The same server with the pool of `workers` (at least one) taking requests from the one listening socket.
 #[cfg(test)]
 pub fn run_with_workers(
     server: Server,
@@ -928,7 +1023,6 @@ pub fn run_with_extras(
     sim: Option<SimRoute>,
     extras: Extras,
 ) {
-    let server = std::sync::Arc::new(server);
     let context = std::sync::Arc::new(Context {
         workspace,
         strict_root,
@@ -956,24 +1050,31 @@ pub fn run_with_extras(
             }
         });
     }
-    let mut handles = Vec::new();
-    for _ in 1..workers.max(1) {
-        let (server, context) = (server.clone(), context.clone());
-        handles.push(std::thread::spawn(move || serve_loop(&server, &context)));
+    let address = std::sync::Arc::new(server.server_addr());
+    let (queue, waiting) = std::sync::mpsc::channel::<tiny_http::Request>();
+    let waiting = std::sync::Arc::new(std::sync::Mutex::new(waiting));
+    for _ in 0..workers.max(1) * THREADS_PER_WORKER {
+        let (waiting, address, context) = (waiting.clone(), address.clone(), context.clone());
+        std::thread::spawn(move || loop {
+            let next = waiting.lock().unwrap_or_else(|p| p.into_inner()).recv();
+            let Ok(request) = next else { break };
+            serve_request(request, &address, &context);
+        });
     }
-    serve_loop(&server, &context);
-    for handle in handles {
-        let _ = handle.join();
+    for request in server.incoming_requests() {
+        // the health check never queues behind the other routes
+        if request.method() == &Method::Get && request.url().split('?').next() == Some("/health") {
+            let (address, context) = (address.clone(), context.clone());
+            std::thread::spawn(move || serve_request(request, &address, &context));
+        } else if queue.send(request).is_err() {
+            break;
+        }
     }
 }
 
-fn serve_loop(server: &Server, context: &Context) {
-    for request in server.incoming_requests() {
-        let credential = context.extras.identity_key.is_some();
-        let Some(request) = crate::host_guard::screen(request, &server.server_addr(), credential)
-        else {
-            continue;
-        };
+fn serve_request(request: tiny_http::Request, address: &tiny_http::ListenAddr, context: &Context) {
+    let credential = context.extras.identity_key.is_some();
+    if let Some(request) = crate::host_guard::screen(request, address, credential) {
         handle_request(request, context);
     }
 }
@@ -2421,7 +2522,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_moves_the_simulated_joint_over_time_and_the_twin_follows_it_as_measured() {
+    fn a_command_moves_the_simulated_joint_over_time_and_the_twin_follows_it_as_simulated() {
         let port = start_sim_server();
         let (status, body) = sim_post(
             port,
@@ -2443,7 +2544,7 @@ mod tests {
         assert!(partway > 0.0 && partway < 1.0, "{partway}");
         assert_eq!(joint_of(&step, "shoulder")["moving"], true);
 
-        // the joints of the model are in the store of the real joints, as measured, and the elbow was there from the start
+        // the joints of the model are in the store of the joints, as simulated, and the elbow was there from the start
         let (_, reports) = get_state(port, &bearer());
         let reports: serde_json::Value = serde_json::from_str(&reports).unwrap();
         let shoulder = reports["joints"]
@@ -2452,7 +2553,7 @@ mod tests {
             .iter()
             .find(|j| j["joint"] == "shoulder")
             .unwrap();
-        assert_eq!(shoulder["source"], "measured");
+        assert_eq!(shoulder["source"], "simulated");
         assert_eq!(shoulder["position"].as_f64().unwrap(), partway);
         assert!(reports["joints"]
             .as_array()
@@ -2506,7 +2607,7 @@ mod tests {
         assert!(metric_value(&second, "hydra_umc_twin_state_reports_accepted_total") >= 1.0);
         assert!(metric_value(&second, "hydra_umc_twin_state_reports_refused_total") >= 1.0);
         assert!(metric_value(&second, "hydra_umc_twin_sim_clock_seconds") >= 0.5);
-        // the sim reported its two joints as measured (the one reported by hand has the name of one of them)
+        // the sim reported its two joints as simulated (the one reported by hand has the name of one of them)
         assert!(metric_value(&second, "hydra_umc_twin_joints_tracked") >= 2.0);
     }
 
@@ -2519,8 +2620,7 @@ mod tests {
     }
 
     #[test]
-    fn the_simulated_joint_is_followed_as_measured_even_after_a_report_of_the_bridge_with_a_later_sequence(
-    ) {
+    fn the_simulated_joint_is_followed_even_after_a_report_of_the_bridge_with_a_later_sequence() {
         let port = start_sim_server();
         // the bridge reports what it ordered, with a sequence made from the clock (here far ahead of it)
         let ahead = r#"{"joint":"shoulder","position":1.0,"seq":9999999999999,"stamp_ms":1700000000000,"source":"commanded"}"#;
@@ -2540,7 +2640,7 @@ mod tests {
             .iter()
             .find(|j| j["joint"] == "shoulder")
             .unwrap();
-        assert_eq!(shoulder["source"], "measured");
+        assert_eq!(shoulder["source"], "simulated");
         assert_eq!(shoulder["position"], 1.0);
         assert!(shoulder["seq"].as_u64().unwrap() > 9_999_999_999_999);
     }
@@ -2639,5 +2739,198 @@ mod tests {
         );
         // a step with no body is the default small one
         assert_eq!(sim_post(port, "/sim/step", &auth(), "").0, 200);
+    }
+
+    /// Starts a POST whose announced body never arrives.
+    fn stuck(port: u16, announced: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let head = format!(
+            "POST /interlock/state HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {announced}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream
+    }
+
+    /// The first line of the answer to a GET, or nothing when none came in time.
+    fn answers(port: u16, path: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        let head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut first = [0u8; 12];
+        match stream.read_exact(&mut first) {
+            Ok(()) => String::from_utf8_lossy(&first).into_owned(),
+            Err(_) => String::new(),
+        }
+    }
+
+    fn start_one_worker_server() -> u16 {
+        let server = bind("127.0.0.1:0").expect("bind");
+        let port = server.server_addr().to_ip().expect("ip").port();
+        let certifier = Certifier {
+            signer: Signer::from_seed([7u8; 32]),
+            token: CERTIFY_TOKEN.to_string(),
+        };
+        let ws = tempdir();
+        thread::spawn(move || run_with_workers(server, ws, None, Some(certifier), 1));
+        port
+    }
+
+    #[test]
+    fn a_body_announced_as_enormous_does_not_take_the_server_down() {
+        let port = start_one_worker_server();
+        drop(stuck(port, "1000000000000000"));
+        thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(answers(port, "/stats"), "HTTP/1.1 200");
+    }
+
+    #[test]
+    fn bodies_that_never_arrive_do_not_keep_the_other_callers_waiting() {
+        let port = start_one_worker_server();
+        let _held: Vec<TcpStream> = (0..THREADS_PER_WORKER - 1)
+            .map(|_| stuck(port, "2000"))
+            .collect();
+        thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(answers(port, "/stats"), "HTTP/1.1 200");
+    }
+
+    #[test]
+    fn the_health_check_answers_when_every_thread_of_the_pool_is_held() {
+        let port = start_one_worker_server();
+        let _held: Vec<TcpStream> = (0..THREADS_PER_WORKER * 2)
+            .map(|_| stuck(port, "2000"))
+            .collect();
+        thread::sleep(std::time::Duration::from_millis(200));
+        // closed by default: the answer is a 404, and it comes
+        assert_eq!(answers(port, "/health"), "HTTP/1.1 404");
+    }
+
+    #[test]
+    fn a_body_that_arrives_too_slowly_is_given_up() {
+        struct Drip;
+        impl std::io::Read for Drip {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                thread::sleep(std::time::Duration::from_millis(20));
+                out[0] = b' ';
+                Ok(1)
+            }
+        }
+        let error =
+            read_within(&mut Drip, 1 << 20, std::time::Duration::from_millis(60)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    fn missing_child_route(tag: &str) -> crate::collision::CollisionRoute {
+        let (urdf, zones, config) = collision_files(tag);
+        crate::collision::CollisionRoute::new(
+            PathBuf::from("definitely-not-a-binary-9f2c"),
+            urdf,
+            zones,
+            config,
+            std::time::Duration::from_millis(5000),
+            8,
+        )
+    }
+
+    #[test]
+    fn one_state_is_checked_from_where_the_robot_is() {
+        let context = Context {
+            workspace: tempdir(),
+            strict_root: None,
+            certifier: None,
+            health: None,
+            states: Default::default(),
+            state_max_age_ms: None,
+            collision: None,
+            sim: None,
+            extras: Extras::default(),
+        };
+        let route = missing_child_route("with-start");
+        let target = std::collections::BTreeMap::from([("shoulder".to_string(), 2.0)]);
+        let mut states = vec![target.clone()];
+        assert!(!with_start(&context, &route, &mut states).1);
+        assert_eq!(states.len(), 1);
+        context
+            .states
+            .lock()
+            .unwrap()
+            .accept(
+                serde_json::from_str(r#"{"joint":"shoulder","position":0.0,"seq":1,"stamp_ms":1,"source":"measured"}"#).unwrap(),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        assert!(with_start(&context, &route, &mut states).1);
+        assert_eq!(states.len(), 2);
+        assert_eq!(states[0]["shoulder"], 0.0);
+        assert_eq!(states[1], target);
+    }
+
+    #[test]
+    fn a_report_of_a_clear_way_is_not_signed_when_the_prediction_cannot_confirm_it() {
+        let server = bind("127.0.0.1:0").expect("bind");
+        let port = server.server_addr().to_ip().expect("ip").port();
+        let certifier = Certifier {
+            signer: Signer::from_seed([7u8; 32]),
+            token: CERTIFY_TOKEN.to_string(),
+        };
+        let route = missing_child_route("own-prediction");
+        let ws = tempdir();
+        thread::spawn(move || {
+            run_with_collision(
+                server,
+                ws,
+                None,
+                Some(certifier),
+                DEFAULT_WORKERS,
+                None,
+                None,
+                Some(route),
+            )
+        });
+        let clear =
+            r#"{"joint":"shoulder","position":1.0,"collision_imminent":false,"distance_m":0.5}"#;
+        let (status, body) = post_certify(port, &auth(), clear);
+        assert_eq!(status, 502, "{body}");
+        // the cautious report needs no confirmation
+        let (status, body) = post_certify(port, &auth(), &clear.replace("false", "true"));
+        assert_eq!(status, 200, "{body}");
+    }
+
+    #[test]
+    fn a_commanded_position_is_not_enough_to_certify_unless_it_is_accepted() {
+        for (accept_commanded, wanted) in [(false, 409), (true, 200)] {
+            let server = bind("127.0.0.1:0").expect("bind");
+            let port = server.server_addr().to_ip().expect("ip").port();
+            let certifier = Certifier {
+                signer: Signer::from_seed([7u8; 32]),
+                token: CERTIFY_TOKEN.to_string(),
+            };
+            let ws = tempdir();
+            thread::spawn(move || {
+                run_with_extras(
+                    server,
+                    ws,
+                    None,
+                    Some(certifier),
+                    DEFAULT_WORKERS,
+                    None,
+                    Some(60_000),
+                    None,
+                    None,
+                    Extras {
+                        accept_commanded,
+                        ..Extras::default()
+                    },
+                )
+            });
+            let report =
+                r#"{"joint":"shoulder","position":1.0,"seq":1,"stamp_ms":1,"source":"commanded"}"#;
+            assert_eq!(post_state(port, &auth(), report).0, 200);
+            let risk = r#"{"joint":"shoulder","position":1.0,"collision_imminent":false,"distance_m":0.5}"#;
+            let (status, body) = post_certify(port, &auth(), risk);
+            assert_eq!(status, wanted, "{body}");
+        }
     }
 }

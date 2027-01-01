@@ -163,6 +163,7 @@ The `?workspace=` override of the HTTP API is bounded by default to the served w
 | `--twin-config FILE` | none | the configuration of the routes below: URDF, freshness, limits, drift thresholds, log, data lake |
 | `--poses` | off | switch on `GET /twin/poses` (needs `--twin-config` and the credentials of the twin) |
 | `--dryrun` | off | switch on `POST /dryrun/trajectory`, which signs a verdict for a trajectory |
+| `--accept-commanded-state` | off | also take `commanded` positions as measured enough to certify and to pass a dry run |
 | `--drift` | off | switch on `POST /drift/observe` and `GET /drift`, the real-versus-simulated drift monitor |
 | `--drift-datalake` | off | also send each drift observation to HYDRA-UMC-DATALAKE (plain HTTP on a loopback address, or HTTPS with the certificate named in the configuration) |
 | `--uav-input` | off | switch on `POST /twin/uav` and `GET /twin/uav`, the input for the position and attitude of an unmanned vehicle (needs `--twin-config` and the credentials of the twin) |
@@ -268,6 +269,7 @@ HYDRA-UMC-TWIN/
 │   ├── collision.rs                 Collision prediction (`POST /predict/collision`, off by default): asks PHYSICS-REPLICA, information only
 │   ├── server.rs                    Plain JSON/HTTP surface (tiny_http, blocking, no async runtime)
 │   └── main.rs                      Entry point + real `family-status`/`family-sync` subcommands
+├── vendor/                          tiny_http with limits on what a client can hold
 ├── schemas/                         vendored JSON Schemas of the SDK contracts
 ├── docs/                            Documentation and physics tuning
 ├── images/                          README banner and screenshots

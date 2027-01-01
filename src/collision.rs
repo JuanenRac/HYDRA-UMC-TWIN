@@ -168,6 +168,16 @@ impl CollisionRoute {
         Ok(states)
     }
 
+    /// The digests of the zones and of the configuration of the prediction (`-` for a file that cannot be read).
+    pub fn digests(&self) -> (String, String) {
+        (file_digest(&self.zones), file_digest(&self.config))
+    }
+
+    /// `base_max_age`: how old a report may be to stand for the present position.
+    pub fn base_max_age(&self) -> Option<Duration> {
+        self.base_max_age
+    }
+
     /// Asks the child. `reported` is the last position of every joint the bridge reported: it gives each state the joints the request left
     /// out.
     pub fn predict(
@@ -229,6 +239,14 @@ impl CollisionRoute {
             ))),
         }
     }
+}
+
+/// SHA-256 of a file in hexadecimal, `-` when it cannot be read.
+pub(crate) fn file_digest(path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    std::fs::read(path)
+        .map(|bytes| crate::certificate::encode_hex(&Sha256::digest(bytes)[..]))
+        .unwrap_or_else(|_| "-".into())
 }
 
 fn first_line(text: &str) -> String {

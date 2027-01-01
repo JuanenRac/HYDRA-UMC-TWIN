@@ -113,7 +113,7 @@ impl PoseRoute {
         let poses = self.poses(&positions)?;
         Ok(json!({
             "schema_version": "1.0",
-            "source": if simulated { "simulated" } else { "real" },
+            "source": if simulated || used.iter().any(|(r, _)| r.source == StateSource::Simulated) { "simulated" } else { "real" },
             "robot_id": self.robot_id,
             "frame": "base",
             "timestamp_utc": rfc3339_utc(now_ms),
@@ -121,7 +121,7 @@ impl PoseRoute {
             "joint_states": used.iter().map(|(r, age)| json!({
                 "name": r.joint,
                 "position": r.position,
-                "reading": match r.source { StateSource::Commanded => "commanded", StateSource::Measured => "measured" },
+                "reading": r.source.name(),
                 "age_ms": age.as_millis() as u64,
             })).collect::<Vec<_>>(),
             "poses": poses,

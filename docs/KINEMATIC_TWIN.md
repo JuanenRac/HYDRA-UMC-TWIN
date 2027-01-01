@@ -35,6 +35,7 @@ Every field is optional and an unknown field is an error. The paths are relative
   "language": "en",
   "poses":  { "joints": ["shoulder", "elbow"], "max_age_ms": 2000, "timeout_ms": 5000 },
   "dryrun": { "timeout_ms": 10000, "max_samples": 512, "validity_ms": 5000,
+              "max_duration_ms": 600000, "require_start_position": true, "start_tolerance": 0.05, "start_max_age_ms": 2000,
               "require_collision_check": true, "fail_on_warning": true },
   "drift":  { "warn": 0.02, "alarm": 0.05, "alarm_after": 3, "max_age_ms": 2000,
               "per_joint": { "wrist": { "warn": 0.05, "alarm": 0.1 } }, "continuous_joints": [],
@@ -85,15 +86,29 @@ The twin runs `check-trajectory` (positions, speeds and accelerations against th
 
 ```json
 {"verdict": "pass", "message": "...", "robot_id": "arm-1", "samples": 2,
- "trajectory_sha256": "...", "issued_at_ms": 1, "valid_until_ms": 5001, "nonce": "...32 hex...",
+ "trajectory_sha256": "...", "issued_at_ms": 1, "valid_until_ms": 6001, "nonce": "...32 hex...",
  "key_id": "...", "signature": "...64 bytes in hex...",
  "checks": {"trajectory": {"ok": true, "complete": true}, "collision": {"checked": true, "collision": false, "level": "clear"}}}
 ```
 
 * `pass`: every check ran, every limit holds and nothing was predicted to touch a zone or the robot. **Only `pass` allows anything.**
 * `fail`: a limit is broken, or a contact is predicted (a `warning` level also fails while `dryrun.fail_on_warning` is true).
-* `incomplete`: a check could not run or was switched off (a limit that the URDF lacks, no collision prediction while
-  `dryrun.require_collision_check` is true): the trajectory is **not** declared safe.
+* `incomplete`: a check could not run or was switched off (a limit that the URDF lacks, no pair of links compared, no collision
+  prediction while `dryrun.require_collision_check` is true), or the present position of the robot is unknown or farther than
+  `dryrun.start_tolerance` from the first sample: the trajectory is **not** declared safe.
+
+**Where the robot is.** With `dryrun.require_start_position` (the default) every joint of the first sample needs a `measured` report at
+most `dryrun.start_max_age_ms` old (`--accept-commanded-state` also takes `commanded` ones). The way from that position to the first
+sample is checked for collisions, and a trajectory longer than `--collision-max-states` is predicted in overlapping pieces.
+
+**How long it is valid.** From the moment it is issued, for the duration of the trajectory plus `dryrun.validity_ms`. A trajectory
+longer than `dryrun.max_duration_ms` is a `400`.
+
+**What it was computed with.** The answer also carries `context` (SHA-256 of the URDF, of the physics configuration, of the zones and
+of the collision configuration, `-` when there is none; whether collisions were checked; and the positions of the joints the samples
+leave out) and `context_signature`, Ed25519 over these lines: `hydra-umc-dryrun-context-v1`, the key id, the nonce of the verdict, the
+four digests, `true` or `false`, and the completed joints as `name=position` separated by spaces. The signed text of the verdict is the
+same as before; a bridge that does not read `context` does not check it.
 
 The signature is Ed25519 over this text, with a `\n` between the lines:
 
@@ -113,7 +128,7 @@ for each joint in name order, every number in the shortest form that reads back 
 a trajectory builds the same text and compares the digest, so a verdict is bound to the exact samples, to the robot and to its time window.
 
 A child that cannot be run, does not answer in time or refuses the input is an error (`502`, `504`, `422`) and no verdict is signed. At most two
-dry runs run at once (`503`). Requiring this verdict before a command moves real hardware is a decision of the bridge and is not done there yet.
+dry runs run at once (`503`). Requiring this verdict before a command moves real hardware is a decision of the bridge (`--require-twin-pass`, off by default).
 It is a simulation with finite differences and capsules that over-estimate: it does not replace the limits of the controller.
 
 ## The drift monitor: `POST /drift/observe`, `GET /drift`

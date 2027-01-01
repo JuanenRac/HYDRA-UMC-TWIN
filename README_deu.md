@@ -163,6 +163,7 @@ Die Überschreibung `?workspace=` der HTTP-API ist standardmäßig auf den berei
 | `--twin-config FILE` | none | die Konfiguration der folgenden Routen: URDF, Aktualität, Grenzen, Drift-Schwellen, Protokoll, Data Lake |
 | `--poses` | off | schaltet `GET /twin/poses` ein (braucht `--twin-config`, den Signierschlüssel und das Token) |
 | `--dryrun` | off | schaltet `POST /dryrun/trajectory` ein, das ein Urteil für eine Bahn signiert |
+| `--accept-commanded-state` | off | auch `commanded`-Positionen zum Zertifizieren und für einen Probelauf akzeptieren |
 | `--drift` | off | schaltet `POST /drift/observe` und `GET /drift` ein, den Drift-Monitor zwischen real und simuliert |
 | `--drift-datalake` | off | sendet zusätzlich jede Drift-Beobachtung an HYDRA-UMC-DATALAKE (reines HTTP an einer Loopback-Adresse oder HTTPS mit dem in der Konfiguration genannten Zertifikat) |
 | `--uav-input` | off | schaltet `POST /twin/uav` und `GET /twin/uav` ein, den Eingang für Position und Lage eines unbemannten Fahrzeugs (braucht `--twin-config`, den Signierschlüssel und das Token) |
@@ -268,6 +269,7 @@ HYDRA-UMC-TWIN/
 │   ├── collision.rs                 Kollisionsvorhersage (`POST /predict/collision`, standardmäßig aus): fragt PHYSICS-REPLICA, nur Information
 │   ├── server.rs                    Einfache JSON/HTTP-Oberfläche (tiny_http, blockierend, ohne Async-Runtime)
 │   └── main.rs                      Einstiegspunkt + echte `family-status`/`family-sync`-Subbefehle
+├── vendor/                          tiny_http mit Grenzen für Clients
 ├── schemas/                         mitgelieferte JSON-Schemas der SDK-Verträge
 ├── docs/                            Dokumentation und Physikanpassung
 ├── images/                          README-Banner und Screenshots

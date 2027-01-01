@@ -44,6 +44,13 @@ sha2 = "0.11"
 # configuration is trusted), no default features (no logging, no second crypto provider).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
+# tiny_http with limits on the body a request may announce and on slow connections (vendor/tiny_http/README.md)
+[patch.crates-io]
+tiny_http = { path = "vendor/tiny_http" }
+
+[workspace]
+exclude = ["vendor/tiny_http"]
+
 [dev-dependencies]
 # The throw-away certificate for the tests of the HTTPS send (src/test_cert.rs) is built by hand and signed with ring, the provider that rustls
 # already uses: no certificate-generating crate, so no date-and-time crate, even among the test dependencies.
