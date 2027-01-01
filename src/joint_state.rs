@@ -30,6 +30,28 @@ pub enum StateSource {
     Commanded,
     /// The position the controller read back from the joint.
     Measured,
+    /// The position of the simulated robot (`--sim-config`). It is never taken for a real one: it does not replace a joint that has
+    /// been `measured`, it does not make a state fresh for a certificate and it is not a real position for the drift or the dry run.
+    Simulated,
+}
+
+impl StateSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            StateSource::Commanded => "commanded",
+            StateSource::Measured => "measured",
+            StateSource::Simulated => "simulated",
+        }
+    }
+
+    /// Whether a position of this origin may be taken as where the robot is before something is signed.
+    pub fn is_trusted(self, accept_commanded: bool) -> bool {
+        match self {
+            StateSource::Measured => true,
+            StateSource::Commanded => accept_commanded,
+            StateSource::Simulated => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,6 +74,8 @@ pub enum StateRejection {
     },
     /// The store already follows `MAX_JOINTS` joints.
     TooManyJoints,
+    /// A simulated position for a joint that a real controller has measured.
+    SimulatedOverMeasured,
 }
 
 impl std::fmt::Display for StateRejection {
@@ -65,6 +89,10 @@ impl std::fmt::Display for StateRejection {
             StateRejection::TooManyJoints => {
                 write!(f, "the twin follows {MAX_JOINTS} joints already")
             }
+            StateRejection::SimulatedOverMeasured => write!(
+                f,
+                "this joint has been measured: a simulated position does not replace it"
+            ),
         }
     }
 }
@@ -93,6 +121,10 @@ impl JointStateReport {
 struct Stored {
     report: JointStateReport,
     received_at: Instant,
+    /// The `seq` of the last report that was not simulated: a replayed one stays refused after simulated ones.
+    real_seq: Option<u64>,
+    /// Whether the joint has ever been measured: from then on simulated positions are refused.
+    measured: bool,
 }
 
 /// The newest report of every joint.
@@ -104,20 +136,40 @@ pub struct JointStateStore {
 impl JointStateStore {
     pub fn accept(&mut self, report: JointStateReport, now: Instant) -> Result<(), StateRejection> {
         report.validate()?;
+        let simulated = report.source == StateSource::Simulated;
+        let mut real_seq = None;
+        let mut measured = false;
         match self.joints.get(&report.joint) {
-            Some(last) if report.seq <= last.report.seq => {
-                return Err(StateRejection::Stale {
-                    last_seq: last.report.seq,
-                })
+            Some(last) => {
+                real_seq = last.real_seq;
+                measured = last.measured;
+                if simulated && measured {
+                    return Err(StateRejection::SimulatedOverMeasured);
+                }
+                // the sequences of the simulator and of a controller are not comparable: each is checked against its own
+                let newest = if simulated {
+                    Some(last.report.seq)
+                } else {
+                    real_seq
+                };
+                if let Some(last_seq) = newest.filter(|last_seq| report.seq <= *last_seq) {
+                    return Err(StateRejection::Stale { last_seq });
+                }
             }
             None if self.joints.len() >= MAX_JOINTS => return Err(StateRejection::TooManyJoints),
-            _ => {}
+            None => {}
         }
+        if !simulated {
+            real_seq = Some(report.seq);
+        }
+        measured |= report.source == StateSource::Measured;
         self.joints.insert(
             report.joint.clone(),
             Stored {
                 report,
                 received_at: now,
+                real_seq,
+                measured,
             },
         );
         Ok(())
@@ -131,7 +183,22 @@ impl JointStateStore {
     }
 
     /// Fail closed: the state of `joint` is fresh only if it exists and arrived at most `max_age` ago.
-    pub fn check_fresh(&self, joint: &str, max_age: Duration, now: Instant) -> Result<(), String> {
+    pub fn check_fresh(
+        &self,
+        joint: &str,
+        max_age: Duration,
+        now: Instant,
+        accept_commanded: bool,
+    ) -> Result<(), String> {
+        if let Some(stored) = self.joints.get(joint) {
+            let source = stored.report.source;
+            if !source.is_trusted(accept_commanded) {
+                return Err(format!(
+                    "the last position of joint {joint} is only {}: it will not certify a command without a measured position",
+                    source.name()
+                ));
+            }
+        }
         match self.age(joint, now) {
             None => Err(format!(
                 "the twin has no state report for joint {joint}: it will not certify a command for a joint it cannot see"
@@ -166,6 +233,31 @@ impl JointStateStore {
         self.joints
             .iter()
             .map(|(name, stored)| (name.clone(), stored.report.position))
+            .collect()
+    }
+
+    /// Where the joints are according to reports that may be trusted before signing and, when `max_age` is given, that are that recent.
+    pub fn trusted_positions(
+        &self,
+        accept_commanded: bool,
+        max_age: Option<Duration>,
+        now: Instant,
+    ) -> std::collections::BTreeMap<String, f64> {
+        self.joints
+            .iter()
+            .filter(|(_, stored)| stored.report.source.is_trusted(accept_commanded))
+            .filter(|(_, stored)| {
+                max_age.is_none_or(|age| now.saturating_duration_since(stored.received_at) <= age)
+            })
+            .map(|(name, stored)| (name.clone(), stored.report.position))
+            .collect()
+    }
+
+    /// The origin of the last position of every joint.
+    pub fn sources(&self) -> std::collections::BTreeMap<String, &'static str> {
+        self.joints
+            .iter()
+            .map(|(name, stored)| (name.clone(), stored.report.source.name()))
             .collect()
     }
 
@@ -305,15 +397,69 @@ mod tests {
             .accept(report("j1", 1.0, 1, StateSource::Measured), start)
             .unwrap();
         let limit = Duration::from_millis(500);
-        assert!(store.check_fresh("j1", limit, start).is_ok());
+        assert!(store.check_fresh("j1", limit, start, false).is_ok());
         assert!(store
-            .check_fresh("j1", limit, start + Duration::from_millis(500))
+            .check_fresh("j1", limit, start + Duration::from_millis(500), false)
             .is_ok());
         let old = store
-            .check_fresh("j1", limit, start + Duration::from_millis(501))
+            .check_fresh("j1", limit, start + Duration::from_millis(501), false)
             .unwrap_err();
         assert!(old.contains("501 ms old"), "{old}");
-        let unknown = store.check_fresh("j2", limit, start).unwrap_err();
+        let unknown = store.check_fresh("j2", limit, start, false).unwrap_err();
         assert!(unknown.contains("no state report"), "{unknown}");
+    }
+
+    #[test]
+    fn a_simulated_position_never_stands_for_a_real_one() {
+        let mut store = JointStateStore::default();
+        let now = Instant::now();
+        let limit = Duration::from_secs(1);
+        store
+            .accept(report("j1", 0.2, 500, StateSource::Simulated), now)
+            .unwrap();
+        assert!(store.check_fresh("j1", limit, now, true).is_err());
+        assert!(store.trusted_positions(true, None, now).is_empty());
+        // a real report replaces it whatever the sequence of the simulator was
+        store
+            .accept(report("j1", 1.0, 5, StateSource::Measured), now)
+            .unwrap();
+        assert_eq!(
+            store.accept(report("j1", 0.2, 900, StateSource::Simulated), now),
+            Err(StateRejection::SimulatedOverMeasured)
+        );
+        assert_eq!(store.positions()["j1"], 1.0);
+    }
+
+    #[test]
+    fn a_replayed_report_stays_refused_after_simulated_ones() {
+        let mut store = JointStateStore::default();
+        let now = Instant::now();
+        store
+            .accept(report("j1", 1.0, 10, StateSource::Commanded), now)
+            .unwrap();
+        store
+            .accept(report("j1", 0.5, 11, StateSource::Simulated), now)
+            .unwrap();
+        assert_eq!(
+            store.accept(report("j1", 1.0, 10, StateSource::Commanded), now),
+            Err(StateRejection::Stale { last_seq: 10 })
+        );
+    }
+
+    #[test]
+    fn a_commanded_position_is_trusted_only_when_that_is_accepted() {
+        let mut store = JointStateStore::default();
+        let now = Instant::now();
+        let limit = Duration::from_secs(1);
+        store
+            .accept(report("j1", 1.0, 1, StateSource::Commanded), now)
+            .unwrap();
+        assert!(store.check_fresh("j1", limit, now, false).is_err());
+        assert!(store.check_fresh("j1", limit, now, true).is_ok());
+        assert!(store.trusted_positions(false, None, now).is_empty());
+        assert_eq!(store.trusted_positions(true, Some(limit), now)["j1"], 1.0);
+        assert!(store
+            .trusted_positions(true, Some(limit), now + Duration::from_secs(2))
+            .is_empty());
     }
 }

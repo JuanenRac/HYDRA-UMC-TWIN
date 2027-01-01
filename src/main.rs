@@ -60,6 +60,86 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ROLE: &str =
     "Digital Twin integration hub: family readiness and state-sync contract for PHYSICS-REPLICA, HIL-BRIDGE and SYNTHETIC-DATA-GEN (physics engine planned).";
 
+/// The options of `serve` that take a value, and the ones that do not.
+const SERVE_VALUES: &[&str] = &[
+    "--addr",
+    "--certify-token-file",
+    "--collision-base-max-age-ms",
+    "--collision-config",
+    "--collision-max-states",
+    "--collision-timeout-ms",
+    "--collision-urdf",
+    "--collision-zones",
+    "--health-cache-ms",
+    "--hil-bridge-addr",
+    "--identity-key-file",
+    "--physics-replica-bin",
+    "--port",
+    "--report-token-file",
+    "--require-fresh-state-ms",
+    "--signing-key-file",
+    "--sim-config",
+    "--sim-tick-ms",
+    "--strict-workspace-root",
+    "--timeout-ms",
+    "--twin-config",
+    "--workers",
+    "--workspace",
+];
+const SERVE_SWITCHES: &[&str] = &[
+    "--accept-commanded-state",
+    "--allow-any-workspace",
+    "--collision-predict",
+    "--drift",
+    "--drift-datalake",
+    "--dryrun",
+    "--health-open",
+    "--health-probes",
+    "--poses",
+    "--report-token-only",
+    "--uav-input",
+    "--ws",
+];
+
+/// What is wrong with the arguments of `command`, if anything: a misspelled option must not leave a protection off in silence.
+fn argument_problem(command: &str, args: &[String]) -> Option<String> {
+    let (values, switches, positionals): (&[&str], &[&str], usize) = match command {
+        "family-status" | "family-sync" => (&["--workspace"], &[], 0),
+        "family-health" => (
+            &[
+                "--workspace",
+                "--hil-bridge-addr",
+                "--physics-replica-bin",
+                "--timeout-ms",
+            ],
+            &[],
+            0,
+        ),
+        "validate-state" => (&[], &[], 1),
+        "serve" => (SERVE_VALUES, SERVE_SWITCHES, 0),
+        "keygen" => (&["--key-file"], &[], 0),
+        "verify-grasp" => (&["--config", "--check"], &[], 1),
+        // `sweep` reads its own arguments and prints its usage for any other
+        "sweep" => return None,
+        _ => return Some(format!("unknown command {command}")),
+    };
+    let mut seen_positionals = 0;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if values.contains(&arg.as_str()) {
+            if rest.next().is_none_or(|value| value.starts_with("--")) {
+                return Some(format!("{arg} needs a value"));
+            }
+        } else if !switches.contains(&arg.as_str()) {
+            if arg.starts_with('-') || seen_positionals == positionals {
+                return Some(format!("{command} does not take the argument {arg}"));
+            }
+            seen_positionals += 1;
+        }
+    }
+    None
+}
+
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
@@ -607,7 +687,20 @@ fn load_twin(
                 }
                 Some(text)
             };
-            Some(drift::DatalakeSink::start(lake, token)?)
+            let ca = if lake.ca_file.trim().is_empty() {
+                None
+            } else {
+                let path = twincfg::TwinConfig::resolve(&base, &lake.ca_file);
+                Some(
+                    std::fs::read(&path)
+                        .map_err(|e| format!("cannot read drift.datalake.ca_file: {e}"))?,
+                )
+            };
+            Some(drift::DatalakeSink::start_with_ca(
+                lake,
+                token,
+                ca.as_deref(),
+            )?)
         } else {
             None
         };
@@ -838,6 +931,7 @@ fn run_serve(args: &[String]) -> ExitCode {
     match load_report_token(args, certifier.as_ref()) {
         Ok(token) => {
             extras.report_token_only = args.iter().any(|a| a == "--report-token-only");
+            extras.accept_commanded = has_flag(args, "--accept-commanded-state");
             extras.report_token = token;
         }
         Err(e) => {
@@ -1068,6 +1162,13 @@ fn run_sweep_command(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+
+    if let Some(command) = args.first() {
+        if let Some(problem) = argument_problem(command, &args[1..]) {
+            eprintln!("[twin] {problem}");
+            return ExitCode::from(2);
+        }
+    }
 
     match args.first().map(|s| s.as_str()) {
         Some("family-status") => run_family_status(&args[1..]),

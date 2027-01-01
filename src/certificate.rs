@@ -176,8 +176,10 @@ impl Signer {
         } else {
             input.distance_m
         };
-        if distance_m.is_nan() {
-            return Err(CertifyError::Invalid("distance_m must be a number".into()));
+        if distance_m.is_nan() || distance_m < 0.0 {
+            return Err(CertifyError::Invalid(
+                "distance_m must be a number that is not negative".into(),
+            ));
         }
         if nonce.len() != 32 || !nonce.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(CertifyError::Invalid(
@@ -424,5 +426,19 @@ mod tests {
         let json = serde_json::to_value(&cert).unwrap();
         assert_eq!(json["signature"].as_str().unwrap().len(), 128);
         assert_eq!(json["joint"], "shoulder");
+    }
+
+    #[test]
+    fn a_negative_distance_is_not_signed() {
+        let signer = Signer::from_seed([1u8; 32]);
+        for distance_m in [-0.1, f64::NEG_INFINITY] {
+            let input = RiskInput {
+                joint: "j".into(),
+                position: 0.0,
+                collision_imminent: false,
+                distance_m,
+            };
+            assert!(signer.certify(&input, 1, &"a".repeat(32)).is_err());
+        }
     }
 }

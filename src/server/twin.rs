@@ -40,6 +40,8 @@ pub struct Extras {
     pub report_token: Option<String>,
     /// `--report-token-only`: the certify token is no longer accepted for a report. Off while the reporters are moved to their own token.
     pub report_token_only: bool,
+    /// `--accept-commanded-state`: a position that was only commanded also counts before a certificate or a verdict is signed.
+    pub accept_commanded: bool,
 }
 
 impl Default for Extras {
@@ -55,6 +57,7 @@ impl Default for Extras {
             identity_key: None,
             report_token: None,
             report_token_only: false,
+            accept_commanded: false,
         }
     }
 }
@@ -223,14 +226,25 @@ fn handle_dryrun(request: tiny_http::Request, context: &Context) {
         }
         Err(_) => unreachable!("parsing only fails as a bad request"),
     };
-    let (reported, stale) = {
+    let accept_commanded = context.extras.accept_commanded;
+    let (reported, present, stale) = {
         let store = context.states.lock().unwrap_or_else(|p| p.into_inner());
         let states: Vec<_> = samples.iter().map(|s| s.joints.clone()).collect();
         let stale = context
             .collision
             .as_ref()
             .and_then(|c| c.stale_base(&states, &store, std::time::Instant::now()));
-        (store.positions(), stale)
+        let now = std::time::Instant::now();
+        let present = store.trusted_positions(
+            accept_commanded,
+            Some(std::time::Duration::from_millis(route.cfg.start_max_age_ms)),
+            now,
+        );
+        (
+            store.trusted_positions(accept_commanded, None, now),
+            present,
+            stale,
+        )
     };
     if let Some(reason) = stale {
         write_json(
@@ -240,7 +254,11 @@ fn handle_dryrun(request: tiny_http::Request, context: &Context) {
         );
         return;
     }
-    let checks = route.check(&samples, context.collision.as_ref().map(|c| (c, &reported)));
+    let checks = route.check(
+        &samples,
+        context.collision.as_ref().map(|c| (c, &reported)),
+        &present,
+    );
     match checks {
         Ok(checks) => {
             let nonce = match random_nonce() {
@@ -250,8 +268,13 @@ fn handle_dryrun(request: tiny_http::Request, context: &Context) {
                     return;
                 }
             };
-            let answer =
+            let mut answer =
                 route.verdict(&samples, &checks, &certifier.signer, now_ms(), &nonce, lang);
+            check_context(route, context, &samples, &reported).attach(
+                &mut answer,
+                &certifier.signer,
+                &nonce,
+            );
             if answer["verdict"] == "pass" {
                 crate::metrics::count(&crate::metrics::DRYRUN_PASS);
             } else {
@@ -280,6 +303,37 @@ fn handle_dryrun(request: tiny_http::Request, context: &Context) {
         Err(DryRunError::Unavailable(reason)) => {
             write_json(request, 502, &json!({"error": reason}))
         }
+    }
+}
+
+/// What this verdict is computed with.
+fn check_context(
+    route: &DryRunRoute,
+    context: &Context,
+    samples: &[crate::dryrun::Sample],
+    reported: &std::collections::BTreeMap<String, f64>,
+) -> crate::dryrun::CheckContext {
+    let digest = crate::collision::file_digest;
+    let (zones_sha256, collision_config_sha256) = context
+        .collision
+        .as_ref()
+        .map(|c| c.digests())
+        .unwrap_or_else(|| ("-".into(), "-".into()));
+    crate::dryrun::CheckContext {
+        urdf_sha256: digest(&route.urdf),
+        physics_config_sha256: route
+            .physics_config
+            .as_deref()
+            .map(digest)
+            .unwrap_or_else(|| "-".into()),
+        zones_sha256,
+        collision_config_sha256,
+        collision_checked: context.collision.is_some(),
+        completed_joints: reported
+            .iter()
+            .filter(|(joint, _)| samples.iter().any(|s| !s.joints.contains_key(*joint)))
+            .map(|(joint, position)| (joint.clone(), *position))
+            .collect(),
     }
 }
 

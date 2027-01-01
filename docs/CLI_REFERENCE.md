@@ -165,9 +165,12 @@ missing or contract-rejected is real data in the response body
 
 Any other path is `404`, and any non-`GET` request (but the certify route) is `405`.
 
-`serve --workers N` (default 8, from 1 to 256) is how many requests are served at once: a request that is slow (a
-`?workspace=` on a network file system that does not answer, a client that sends half a request and stays) holds
-one worker, not the whole server.
+`serve --workers N` (default 8, from 1 to 256) sizes the pool that serves requests: eight threads for each. A request that is slow (a
+`?workspace=` on a network file system that does not answer, a client that does not finish its body) holds one thread of the pool; a body
+has 15 seconds to arrive and `GET /health` never waits for the pool.
+
+Every command takes a closed list of options: an unknown command or option, an option with no value or a stray argument ends with status `2`.
+With no argument at all the identity is printed.
 
 There is no
 authentication — same as every other loopback-only internal API on the
@@ -245,13 +248,13 @@ the signing is configured (otherwise `404`).
 {"joint":"shoulder","position":0.5,"seq":7,"stamp_ms":1700000000000,"source":"measured"}
 ```
 
-`source` is `commanded` (what the bridge ordered) or `measured` (what the controller read back). `seq` must be newer than the last one of that joint (`409` with `last_seq`
+`source` is `commanded` (what the bridge ordered), `measured` (what the controller read back) or `simulated`. A simulated position never replaces a joint that has been measured. `seq` must be newer than the last one of that joint (`409` with `last_seq`
 otherwise, so a late or replayed message cannot move the twin back); an empty or over-long joint name or a position that is not finite is a `400`; the twin follows at most
 256 joints; a body is at most 2 KiB; a request with an `Origin` header or not declared as JSON is refused as on `/interlock/certify`. `GET /interlock/state` answers the
 last report of every joint with its `age_ms` counted from its arrival, and `requireFreshStateMs`.
 
 `serve --require-fresh-state-ms N` (1 to 3600000; off by default) makes `POST /interlock/certify` answer `409` for a joint with no report or whose last report is older
-than N ms, so the real mode of the bridge blocks while the twin is blind. It needs the signing key and the token.
+than N ms, or is not `measured`, so the real mode of the bridge blocks while the twin is blind. `--accept-commanded-state` (off by default) also takes `commanded` positions, here and in a dry run; `simulated` ones never count. It needs the signing key and the token.
 
 ## `serve --collision-predict` and `POST /predict/collision`
 
@@ -310,8 +313,8 @@ measurement of a robot: evidence is the simulator.
 | `POST /sim/step` | `{"seconds": 0.01}` (0 to 60) lets that much simulated time pass and answers every joint: `position`, `velocity`, `target`, `moving`. |
 | `GET /sim/state` | the same, without moving time, and the simulated `clock_s`. |
 
-All three need the bearer token. After every step the simulated joints are reported to the store of the real joints as `measured`, so `GET /interlock/state` and
-`--require-fresh-state-ms` follow the simulated robot the way they follow a real one. `--sim-tick-ms N` (5 to 1000) makes the simulated time follow the wall clock instead of
+All three need the bearer token. After every step the simulated joints are reported to the store of the joints as `simulated`, so `GET /interlock/state` and the poses
+follow the simulated robot; they never count as a measured position for a certificate, a dry run or the drift. `--sim-tick-ms N` (5 to 1000) makes the simulated time follow the wall clock instead of
 moving only on `POST /sim/step`. The bridge delivers its commands to this robot with `serve --sim-robot` (see the bridge's reference).
 
 `GET /metrics` answers the counters of the service in the text format of Prometheus (version 0.0.4 of the exposition format): the version, the uptime, the requests, the answers

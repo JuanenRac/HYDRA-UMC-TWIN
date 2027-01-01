@@ -92,11 +92,64 @@ pub enum DryRunError {
     Timeout(u64),
 }
 
+/// The domain line of the signature over what a verdict was computed with.
+pub const CONTEXT_DOMAIN: &str = "hydra-umc-dryrun-context-v1";
+
+/// What a verdict was computed with: the digests of the files and the positions that completed the samples.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CheckContext {
+    pub urdf_sha256: String,
+    pub physics_config_sha256: String,
+    pub zones_sha256: String,
+    pub collision_config_sha256: String,
+    pub collision_checked: bool,
+    /// Joints the samples leave out, taken from their last report.
+    pub completed_joints: BTreeMap<String, f64>,
+}
+
+impl CheckContext {
+    /// The text a context signature covers: the domain, the key, the nonce of the verdict it belongs to, and one line per field.
+    pub fn signed_text(&self, key_id: &str, nonce: &str) -> String {
+        let joints = self
+            .completed_joints
+            .iter()
+            .map(|(name, position)| format!("{name}={position:?}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "{CONTEXT_DOMAIN}\n{key_id}\n{nonce}\n{}\n{}\n{}\n{}\n{}\n{joints}",
+            self.urdf_sha256,
+            self.physics_config_sha256,
+            self.zones_sha256,
+            self.collision_config_sha256,
+            self.collision_checked
+        )
+    }
+
+    /// Adds `context` and `context_signature` to a verdict. The signature of the verdict itself is not changed by this.
+    pub fn attach(&self, answer: &mut Value, signer: &crate::certificate::Signer, nonce: &str) {
+        answer["context"] = json!({
+            "urdf_sha256": self.urdf_sha256,
+            "physics_config_sha256": self.physics_config_sha256,
+            "zones_sha256": self.zones_sha256,
+            "collision_config_sha256": self.collision_config_sha256,
+            "collision_checked": self.collision_checked,
+            "completed_joints": self.completed_joints,
+        });
+        answer["context_signature"] =
+            json!(signer.sign_text(&self.signed_text(signer.key_id(), nonce)));
+    }
+}
+
 /// What the two checks said.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checks {
     pub trajectory_ok: bool,
     pub trajectory_complete: bool,
+    /// What the replica said about what it did not check: `notes`, `unchecked` and `self_collision`.
+    pub trajectory_report: Value,
+    /// False: the present position of the robot is unknown or is not where the trajectory starts.
+    pub start_known: bool,
     /// None: the collision prediction is not on.
     pub collision: Option<CollisionFinding>,
 }
@@ -105,6 +158,17 @@ pub struct Checks {
 pub struct CollisionFinding {
     pub collision: bool,
     pub level: String,
+    /// The smallest clearance between links that the prediction reported.
+    pub min_self_clearance_m: Option<f64>,
+}
+
+/// The order of the levels of a prediction, to keep the worst of several.
+fn level_rank(level: &str) -> u8 {
+    match level {
+        "clear" => 0,
+        "warning" => 1,
+        _ => 2,
+    }
 }
 
 pub struct DryRunRoute {
@@ -144,7 +208,7 @@ pub fn decide(checks: &Checks, cfg: &DryRunCfg) -> Verdict {
             return Verdict::Fail;
         }
     }
-    if !checks.trajectory_complete {
+    if !checks.trajectory_complete || !checks.start_known {
         return Verdict::Incomplete;
     }
     if checks.collision.is_none() && cfg.require_collision_check {
@@ -221,20 +285,42 @@ impl DryRunRoute {
             }
             samples.push(Sample { t, joints });
         }
+        if duration_ms(&samples) > self.cfg.max_duration_ms {
+            return Err(bad(format!(
+                "the trajectory lasts more than {} ms (dryrun.max_duration_ms)",
+                self.cfg.max_duration_ms
+            )));
+        }
         Ok(samples)
     }
 
+    /// Whether the first sample starts where the robot is: every joint of it has a present position within the tolerance.
+    pub fn starts_at(&self, samples: &[Sample], present: &BTreeMap<String, f64>) -> bool {
+        if !self.cfg.require_start_position {
+            return true;
+        }
+        samples.first().is_some_and(|first| {
+            first.joints.iter().all(|(joint, position)| {
+                present
+                    .get(joint)
+                    .is_some_and(|now| (now - position).abs() <= self.cfg.start_tolerance)
+            })
+        })
+    }
+
     /// Runs the checks. `collision` is the prediction route of the server and the last reported positions, when the prediction is on.
+    /// `present` is where the robot is now, as far as it is known: the way from there to the first sample is checked too.
     pub fn check(
         &self,
         samples: &[Sample],
         collision: Option<(&CollisionRoute, &BTreeMap<String, f64>)>,
+        present: &BTreeMap<String, f64>,
     ) -> Result<Checks, DryRunError> {
         if self.running.fetch_add(1, Ordering::SeqCst) >= MAX_CONCURRENT {
             self.running.fetch_sub(1, Ordering::SeqCst);
             return Err(DryRunError::Busy);
         }
-        let result = self.check_inner(samples, collision);
+        let result = self.check_inner(samples, collision, present);
         self.running.fetch_sub(1, Ordering::SeqCst);
         result
     }
@@ -243,58 +329,48 @@ impl DryRunRoute {
         &self,
         samples: &[Sample],
         collision: Option<(&CollisionRoute, &BTreeMap<String, f64>)>,
+        present: &BTreeMap<String, f64>,
     ) -> Result<Checks, DryRunError> {
-        let (trajectory_ok, trajectory_complete) = self.run_check_trajectory(samples)?;
+        // a size the prediction cannot take is refused before any process is started
+        if let Some((route, _)) = collision {
+            if route.max_states < 2 {
+                return Err(DryRunError::BadRequest(
+                    "--collision-max-states must be at least 2 to check a trajectory".into(),
+                ));
+            }
+        }
+        let (trajectory_ok, trajectory_complete, trajectory_report) =
+            self.run_check_trajectory(samples)?;
         let collision = match collision {
             None => None,
             Some((route, reported)) => {
-                let states: Vec<BTreeMap<String, f64>> =
-                    samples.iter().map(|s| s.joints.clone()).collect();
-                if states.len() > route.max_states {
-                    return Err(DryRunError::BadRequest(format!(
-                        "more than {} samples for the collision prediction (--collision-max-states)",
-                        route.max_states
-                    )));
-                }
-                match route.predict(&states, reported) {
-                    Ok(answer) => Some(CollisionFinding {
-                        collision: answer
-                            .get("collision")
-                            .and_then(Value::as_bool)
-                            .ok_or_else(|| {
-                                DryRunError::Unavailable(
-                                    "the collision prediction answered no verdict".into(),
-                                )
-                            })?,
-                        level: answer
-                            .get("level")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown")
-                            .to_string(),
-                    }),
-                    Err(CollisionError::Busy) => return Err(DryRunError::Busy),
-                    Err(CollisionError::Refused(reason)) => {
-                        return Err(DryRunError::Refused(reason))
-                    }
-                    Err(CollisionError::Timeout(ms)) => return Err(DryRunError::Timeout(ms)),
-                    Err(CollisionError::Unavailable(reason)) => {
-                        return Err(DryRunError::Unavailable(reason))
-                    }
-                    Err(CollisionError::BadRequest(reason)) => {
-                        return Err(DryRunError::BadRequest(reason))
+                let mut states: Vec<BTreeMap<String, f64>> = Vec::with_capacity(samples.len() + 1);
+                if let Some(first) = samples.first() {
+                    let start: BTreeMap<String, f64> = first
+                        .joints
+                        .keys()
+                        .filter_map(|joint| Some((joint.clone(), *present.get(joint)?)))
+                        .collect();
+                    if start.len() == first.joints.len() && start != first.joints {
+                        states.push(start);
                     }
                 }
+                states.extend(samples.iter().map(|s| s.joints.clone()));
+                Some(predict_in_pieces(route, &states, reported)?)
             }
         };
         Ok(Checks {
             trajectory_ok,
             trajectory_complete,
+            trajectory_report,
+            start_known: self.starts_at(samples, present),
             collision,
         })
     }
 
-    /// `check-trajectory` of the replica: (ok, complete). Exit status 0: within the limits, 1: a limit is broken, 2: the input is wrong.
-    fn run_check_trajectory(&self, samples: &[Sample]) -> Result<(bool, bool), DryRunError> {
+    /// `check-trajectory` of the replica: (ok, complete, what it did not check). Exit status 0: within the limits, 1: a limit is broken,
+    /// 2: the input is wrong.
+    fn run_check_trajectory(&self, samples: &[Sample]) -> Result<(bool, bool, Value), DryRunError> {
         let scratch = Scratch::new().map_err(|e| DryRunError::Unavailable(format!("{e:?}")))?;
         let list: Vec<Value> = samples
             .iter()
@@ -345,7 +421,19 @@ impl DryRunRoute {
                     .get("unchecked")
                     .and_then(Value::as_array)
                     .is_some_and(|list| list.is_empty());
-                Ok((ok, complete && nothing_unchecked))
+                // nor when no pair of links was compared: then the contact between the links was not looked at
+                let links_compared = answer.get("self_collision").is_some_and(|links| {
+                    links.get("checked").and_then(Value::as_bool) == Some(true)
+                        && links
+                            .get("pairs_compared")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|pairs| pairs > 0)
+                });
+                let mut report = json!({});
+                for key in ["notes", "unchecked", "self_collision"] {
+                    report[key] = answer.get(key).cloned().unwrap_or(Value::Null);
+                }
+                Ok((ok, complete && nothing_unchecked && links_compared, report))
             }
             Some(2) => Err(DryRunError::Refused(
                 stderr
@@ -391,7 +479,7 @@ impl DryRunRoute {
     ) -> Value {
         let verdict = decide(checks, &self.cfg);
         let sha = trajectory_sha256(samples);
-        let valid_until = now_ms + self.cfg.validity_ms;
+        let valid_until = now_ms + duration_ms(samples) + self.cfg.validity_ms;
         let text = Self::signed_text(
             signer.key_id(),
             &self.robot_id,
@@ -413,13 +501,72 @@ impl DryRunRoute {
             "key_id": signer.key_id(),
             "signature": signer.sign_text(&text),
             "checks": {
-                "trajectory": {"ok": checks.trajectory_ok, "complete": checks.trajectory_complete},
+                "trajectory": {"ok": checks.trajectory_ok, "complete": checks.trajectory_complete, "report": checks.trajectory_report},
+                "start_known": checks.start_known,
                 "collision": match &checks.collision {
-                    Some(f) => json!({"checked": true, "collision": f.collision, "level": f.level}),
+                    Some(f) => json!({"checked": true, "collision": f.collision, "level": f.level, "min_self_clearance_m": f.min_self_clearance_m}),
                     None => json!({"checked": false}),
                 },
             },
         })
+    }
+}
+
+/// From the first sample to the last, in milliseconds rounded up.
+fn duration_ms(samples: &[Sample]) -> u64 {
+    match (samples.first(), samples.last()) {
+        (Some(first), Some(last)) => ((last.t - first.t) * 1000.0).ceil().max(0.0) as u64,
+        _ => 0,
+    }
+}
+
+/// The prediction of a path that may be longer than the child takes at once: pieces that share their ends, and the worst of them.
+fn predict_in_pieces(
+    route: &CollisionRoute,
+    states: &[BTreeMap<String, f64>],
+    reported: &BTreeMap<String, f64>,
+) -> Result<CollisionFinding, DryRunError> {
+    let mut found = CollisionFinding {
+        collision: false,
+        level: "clear".into(),
+        min_self_clearance_m: None,
+    };
+    let mut from = 0;
+    loop {
+        let to = states.len().min(from + route.max_states);
+        let answer = route
+            .predict(&states[from..to], reported)
+            .map_err(|error| match error {
+                CollisionError::Busy => DryRunError::Busy,
+                CollisionError::Refused(reason) => DryRunError::Refused(reason),
+                CollisionError::Timeout(ms) => DryRunError::Timeout(ms),
+                CollisionError::Unavailable(reason) => DryRunError::Unavailable(reason),
+                CollisionError::BadRequest(reason) => DryRunError::BadRequest(reason),
+            })?;
+        found.collision |= answer
+            .get("collision")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                DryRunError::Unavailable("the collision prediction answered no verdict".into())
+            })?;
+        let level = answer
+            .get("level")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        if level_rank(level) > level_rank(&found.level) {
+            found.level = level.to_string();
+        }
+        if let Some(clearance) = answer.get("min_self_clearance_m").and_then(Value::as_f64) {
+            found.min_self_clearance_m = Some(
+                found
+                    .min_self_clearance_m
+                    .map_or(clearance, |least| least.min(clearance)),
+            );
+        }
+        if to == states.len() {
+            return Ok(found);
+        }
+        from = to - 1;
     }
 }
 
@@ -468,9 +615,12 @@ mod tests {
         Checks {
             trajectory_ok: ok,
             trajectory_complete: complete,
+            trajectory_report: Value::Null,
+            start_known: true,
             collision: collision.map(|(c, l)| CollisionFinding {
                 collision: c,
                 level: l.into(),
+                min_self_clearance_m: None,
             }),
         }
     }
@@ -634,7 +784,7 @@ mod tests {
             Lang::Es,
         );
         assert_eq!(answer["verdict"], "pass");
-        assert_eq!(answer["valid_until_ms"], 6_000);
+        assert_eq!(answer["valid_until_ms"], 6_100);
         assert_eq!(answer["message"], say(Lang::Es, Say::VerdictPass));
         let public = VerifyingKey::from_bytes(
             &decode_hex(&signer.public_key_hex())
@@ -656,11 +806,11 @@ mod tests {
             DryRunRoute::signed_text(signer.key_id(), robot, sha, verdict, 1_000, until, nonce)
         };
         let sha = answer["trajectory_sha256"].as_str().unwrap().to_string();
-        assert!(verify(&text("arm", &sha, Verdict::Pass, 6_000)));
+        assert!(verify(&text("arm", &sha, Verdict::Pass, 6_100)));
         // another robot, another trajectory, another verdict or another window do not verify
-        assert!(!verify(&text("other", &sha, Verdict::Pass, 6_000)));
-        assert!(!verify(&text("arm", &"0".repeat(64), Verdict::Pass, 6_000)));
-        assert!(!verify(&text("arm", &sha, Verdict::Fail, 6_000)));
+        assert!(!verify(&text("other", &sha, Verdict::Pass, 6_100)));
+        assert!(!verify(&text("arm", &"0".repeat(64), Verdict::Pass, 6_100)));
+        assert!(!verify(&text("arm", &sha, Verdict::Fail, 6_100)));
         assert!(!verify(&text("arm", &sha, Verdict::Pass, 60_000)));
         // the answer states what was checked
         assert_eq!(answer["checks"]["collision"]["checked"], true);
@@ -735,12 +885,12 @@ mod tests {
         let dir = scratch_dir("answers");
         let good = fake(
             &dir,
-            r#"{"ok":true,"complete":true,"unchecked":[]}"#,
+            r#"{"ok":true,"complete":true,"unchecked":[],"self_collision":{"checked":true,"pairs_compared":1}}"#,
             0,
             false,
         );
         let c = route(good.to_str().unwrap(), quick())
-            .check(&samples(), None)
+            .check(&samples(), None, &BTreeMap::new())
             .unwrap();
         assert_eq!((c.trajectory_ok, c.trajectory_complete), (true, true));
         // a complete answer that lists what was left unchecked, or does not list it at all, is not complete
@@ -751,46 +901,46 @@ mod tests {
             false,
         );
         let c = route(listed.to_str().unwrap(), quick())
-            .check(&samples(), None)
+            .check(&samples(), None, &BTreeMap::new())
             .unwrap();
         assert_eq!((c.trajectory_ok, c.trajectory_complete), (true, false));
         let silent2 = fake(&dir, r#"{"ok":true,"complete":true}"#, 0, false);
         let c = route(silent2.to_str().unwrap(), quick())
-            .check(&samples(), None)
+            .check(&samples(), None, &BTreeMap::new())
             .unwrap();
         assert_eq!((c.trajectory_ok, c.trajectory_complete), (true, false));
         let broken = fake(
             &dir,
-            r#"{"ok":false,"complete":true,"unchecked":[]}"#,
+            r#"{"ok":false,"complete":true,"unchecked":[],"self_collision":{"checked":true,"pairs_compared":1}}"#,
             1,
             false,
         );
         let c = route(broken.to_str().unwrap(), quick())
-            .check(&samples(), None)
+            .check(&samples(), None, &BTreeMap::new())
             .unwrap();
         assert!(!c.trajectory_ok);
         let liar = fake(
             &dir,
-            r#"{"ok":true,"complete":true,"unchecked":[]}"#,
+            r#"{"ok":true,"complete":true,"unchecked":[],"self_collision":{"checked":true,"pairs_compared":1}}"#,
             1,
             false,
         );
         assert!(matches!(
-            route(liar.to_str().unwrap(), quick()).check(&samples(), None),
+            route(liar.to_str().unwrap(), quick()).check(&samples(), None, &BTreeMap::new()),
             Err(DryRunError::Unavailable(_))
         ));
         let garbage = fake(&dir, "not json", 0, false);
         assert!(matches!(
-            route(garbage.to_str().unwrap(), quick()).check(&samples(), None),
+            route(garbage.to_str().unwrap(), quick()).check(&samples(), None, &BTreeMap::new()),
             Err(DryRunError::Unavailable(_))
         ));
         let silent = fake(&dir, r#"{"fine":1}"#, 0, false);
         assert!(matches!(
-            route(silent.to_str().unwrap(), quick()).check(&samples(), None),
+            route(silent.to_str().unwrap(), quick()).check(&samples(), None, &BTreeMap::new()),
             Err(DryRunError::Unavailable(_))
         ));
         let refuses = fake(&dir, "", 2, false);
-        match route(refuses.to_str().unwrap(), quick()).check(&samples(), None) {
+        match route(refuses.to_str().unwrap(), quick()).check(&samples(), None, &BTreeMap::new()) {
             Err(DryRunError::Refused(reason)) => {
                 assert!(reason.contains("unknown joint"), "{reason}")
             }
@@ -798,7 +948,7 @@ mod tests {
         }
         let crashes = fake(&dir, "", 101, false);
         assert!(matches!(
-            route(crashes.to_str().unwrap(), quick()).check(&samples(), None),
+            route(crashes.to_str().unwrap(), quick()).check(&samples(), None, &BTreeMap::new()),
             Err(DryRunError::Unavailable(_))
         ));
         let _ = std::fs::remove_dir_all(dir);
@@ -808,7 +958,11 @@ mod tests {
     fn a_child_that_does_not_exist_or_does_not_end_is_an_error_never_a_pass() {
         let _turn = SCRIPT_TURN.lock().unwrap_or_else(|e| e.into_inner());
         assert!(matches!(
-            route("definitely-not-a-binary-9f2c", quick()).check(&samples(), None),
+            route("definitely-not-a-binary-9f2c", quick()).check(
+                &samples(),
+                None,
+                &BTreeMap::new()
+            ),
             Err(DryRunError::Unavailable(_))
         ));
         let dir = scratch_dir("hang");
@@ -819,7 +973,7 @@ mod tests {
         };
         let started = std::time::Instant::now();
         assert_eq!(
-            route(hangs.to_str().unwrap(), slow).check(&samples(), None),
+            route(hangs.to_str().unwrap(), slow).check(&samples(), None, &BTreeMap::new()),
             Err(DryRunError::Timeout(1500))
         );
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -830,7 +984,10 @@ mod tests {
     fn at_most_two_dry_runs_at_once() {
         let r = route("x", quick());
         r.running.store(MAX_CONCURRENT, Ordering::SeqCst);
-        assert_eq!(r.check(&samples(), None), Err(DryRunError::Busy));
+        assert_eq!(
+            r.check(&samples(), None, &BTreeMap::new()),
+            Err(DryRunError::Busy)
+        );
         assert_eq!(r.running.load(Ordering::SeqCst), MAX_CONCURRENT);
     }
 
@@ -844,7 +1001,7 @@ mod tests {
     ) -> PathBuf {
         let hang = if predict_hangs { "sleep 30\n" } else { "" };
         let body = format!(
-            "#!/bin/sh\ncase \"$1\" in\n  check-trajectory)\n    echo '{{\"ok\":true,\"complete\":true,\"unchecked\":[]}}'\n    exit 0 ;;\n  predict-collision)\n    {hang}    echo '{predict_output}'\n    [ {predict_code} -eq 2 ] && echo 'predict-collision: unknown joint wrist' >&2\n    exit {predict_code} ;;\nesac\nexit 64\n"
+            "#!/bin/sh\ncase \"$1\" in\n  check-trajectory)\n    echo '{{\"ok\":true,\"complete\":true,\"unchecked\":[],\"self_collision\":{{\"checked\":true,\"pairs_compared\":1}}}}'\n    exit 0 ;;\n  predict-collision)\n    {hang}    echo '{predict_output}'\n    [ {predict_code} -eq 2 ] && echo 'predict-collision: unknown joint wrist' >&2\n    exit {predict_code} ;;\nesac\nexit 64\n"
         );
         let path = dir.join("two-faced.sh");
         std::fs::write(&path, body).unwrap();
@@ -879,7 +1036,7 @@ mod tests {
             let child = two_faced_child(&dir, output, code, hangs);
             let dry = route(child.to_str().unwrap(), quick());
             let collision = collision_route(&child, timeout_ms, max_states);
-            dry.check(&samples(), Some((&collision, &reported)))
+            dry.check(&samples(), Some((&collision, &reported)), &BTreeMap::new())
         };
         let clear = run(
             r#"{"collision":false,"level":"clear"}"#,
@@ -925,5 +1082,136 @@ mod tests {
             Err(DryRunError::BadRequest(_))
         ));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn swing(seconds: f64) -> Vec<u8> {
+        format!(r#"{{"samples":[{{"t":0,"joints":{{"a":0.0}}}},{{"t":{seconds},"joints":{{"a":0.1}}}}]}}"#)
+            .into_bytes()
+    }
+
+    #[test]
+    fn a_verdict_outlives_its_trajectory_and_a_too_long_one_is_refused() {
+        let r = route("x", DryRunCfg::default());
+        let long = r.parse_request(&swing(8.0)).unwrap();
+        let answer = r.verdict(
+            &long,
+            &checks(true, true, None),
+            &Signer::from_seed([9u8; 32]),
+            1_000,
+            &"0".repeat(32),
+            Lang::En,
+        );
+        assert_eq!(answer["valid_until_ms"], 14_000);
+        assert!(matches!(
+            r.parse_request(&swing(601.0)),
+            Err(DryRunError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn a_trajectory_that_does_not_start_where_the_robot_is_is_not_a_pass() {
+        let r = route("x", DryRunCfg::default());
+        let first = samples();
+        let at = |a: f64, b: f64| BTreeMap::from([("a".to_string(), a), ("b".to_string(), b)]);
+        assert!(r.starts_at(&first, &at(0.0, 0.5)));
+        assert!(r.starts_at(&first, &at(0.04, 0.5)));
+        assert!(!r.starts_at(&first, &at(1.5, 0.5)));
+        assert!(!r.starts_at(&first, &BTreeMap::new()));
+        let mut unknown = checks(true, true, Some((false, "clear")));
+        unknown.start_known = false;
+        assert_eq!(decide(&unknown, &DryRunCfg::default()), Verdict::Incomplete);
+    }
+
+    /// A child that answers `check-trajectory` with `report` and every prediction as clear.
+    fn child(tag: &str, report: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("twin-dry-child-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (name, body) = if cfg!(windows) {
+            (
+                "child.bat",
+                format!("@echo off\r\nif \"%1\"==\"predict-collision\" goto predict\r\necho {report}\r\nexit /b 0\r\n:predict\r\necho {{\"collision\":false,\"level\":\"clear\",\"min_self_clearance_m\":0.2}}\r\nexit /b 0\r\n"),
+            )
+        } else {
+            (
+                "child.sh",
+                format!("#!/bin/sh\nif [ \"$1\" = predict-collision ]; then\n  echo '{{\"collision\":false,\"level\":\"clear\",\"min_self_clearance_m\":0.2}}'\nelse\n  echo '{report}'\nfi\n"),
+            )
+        };
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn a_run_that_compared_no_pair_of_links_is_not_complete() {
+        let _turn = SCRIPT_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        for (tag, pairs, complete) in [("none", 0, false), ("some", 3, true)] {
+            let report = format!(
+                r#"{{"ok":true,"complete":true,"unchecked":[],"notes":["n"],"self_collision":{{"checked":true,"pairs_compared":{pairs}}}}}"#
+            );
+            let path = child(tag, &report);
+            let dry = route(path.to_str().unwrap(), quick());
+            let found = dry.check(&samples(), None, &BTreeMap::new()).unwrap();
+            assert_eq!(found.trajectory_complete, complete, "{tag}");
+            assert_eq!(found.trajectory_report["notes"][0], "n");
+        }
+    }
+
+    #[test]
+    fn a_trajectory_longer_than_one_prediction_is_predicted_in_pieces() {
+        let _turn = SCRIPT_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let path = child("pieces", r#"{"ok":true,"complete":true,"unchecked":[]}"#);
+        let dry = route(path.to_str().unwrap(), quick());
+        let collision = CollisionRoute::new(
+            path.clone(),
+            PathBuf::from("robot.urdf"),
+            PathBuf::from("zones.json"),
+            PathBuf::from("physics.cfg"),
+            Duration::from_millis(20_000),
+            2,
+        );
+        let long: Vec<Sample> = (0..5)
+            .map(|i| Sample {
+                t: f64::from(i),
+                joints: BTreeMap::from([("a".to_string(), 0.01 * f64::from(i))]),
+            })
+            .collect();
+        let found = dry
+            .check(
+                &long,
+                Some((&collision, &BTreeMap::new())),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        let finding = found.collision.unwrap();
+        assert!(!finding.collision);
+        assert_eq!(finding.min_self_clearance_m, Some(0.2));
+    }
+
+    #[test]
+    fn the_context_of_a_verdict_is_signed_and_follows_its_files() {
+        let signer = Signer::from_seed([9u8; 32]);
+        let context = CheckContext {
+            zones_sha256: "one".into(),
+            ..CheckContext::default()
+        };
+        let other = CheckContext {
+            zones_sha256: "two".into(),
+            ..CheckContext::default()
+        };
+        let (mut first, mut second) = (json!({}), json!({}));
+        context.attach(&mut first, &signer, "n");
+        other.attach(&mut second, &signer, "n");
+        assert_ne!(first["context_signature"], second["context_signature"]);
+        assert_eq!(
+            first["context_signature"],
+            signer.sign_text(&context.signed_text(signer.key_id(), "n"))
+        );
+        assert_eq!(first["context"]["zones_sha256"], "one");
     }
 }

@@ -163,6 +163,7 @@ Il parametro `?workspace=` dell'API HTTP è limitato per impostazione predefinit
 | `--twin-config FILE` | none | la configurazione delle route seguenti: URDF, freschezza, limiti, soglie di deriva, registro, data lake |
 | `--poses` | off | attiva `GET /twin/poses` (richiede `--twin-config`, la chiave di firma e il token) |
 | `--dryrun` | off | attiva `POST /dryrun/trajectory`, che firma un verdetto per una traiettoria |
+| `--accept-commanded-state` | off | accettare anche le posizioni `commanded` per certificare e superare una prova a secco |
 | `--drift` | off | attiva `POST /drift/observe` e `GET /drift`, il monitor di deriva tra reale e simulato |
 | `--drift-datalake` | off | invia anche ogni osservazione di deriva a HYDRA-UMC-DATALAKE (HTTP semplice su un indirizzo loopback, oppure HTTPS con il certificato indicato nella configurazione) |
 | `--uav-input` | off | attiva `POST /twin/uav` e `GET /twin/uav`, l'ingresso per posizione e assetto di un veicolo senza pilota (richiede `--twin-config`, la chiave di firma e il token) |
@@ -268,6 +269,7 @@ HYDRA-UMC-TWIN/
 │   ├── collision.rs                 Previsione delle collisioni (`POST /predict/collision`, spenta per impostazione): interroga PHYSICS-REPLICA, solo informazione
 │   ├── server.rs                    Superficie JSON/HTTP semplice (tiny_http, bloccante, senza runtime async)
 │   └── main.rs                      Entry point + veri sottocomandi `family-status`/`family-sync`
+├── vendor/                          tiny_http con limiti a ciò che un client trattiene
 ├── schemas/                         schemi JSON dei contratti dell'SDK inclusi
 ├── docs/                            Documentazione e ottimizzazione fisica
 ├── images/                          Banner e schermate del README

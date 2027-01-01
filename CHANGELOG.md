@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A request that announced an enormous body could end the process: the HTTP library now throws an unread body away through a small fixed buffer (a patched copy in `vendor/tiny_http`).
+- Eight request bodies that never arrived stopped the service: requests are served by a pool of `--workers` times eight threads, a body has a deadline, and `GET /health` never waits for the pool.
+- Sending to the data lake over HTTPS now reads `drift.datalake.ca_file` at start-up.
+- A dry run is a `pass` only when the robot is measured where the trajectory starts; the way from there to the first sample is checked for collisions.
+- A dry run is `incomplete` when the replica compared no pair of links, and its answer carries what the replica did not check.
+- A verdict stays valid for the length of its trajectory plus `dryrun.validity_ms`.
+- A collision prediction of one state is made from the present position, and the answer says whether the path was checked and where each reported position came from.
+- The positions of the simulated robot are `simulated`: they never stand for measured ones.
+- A certificate and a verdict need measured positions.
+- A trajectory longer than one collision prediction is predicted in pieces.
+- A misspelled option or an unknown command ends with status 2.
+- With the collision prediction on, `/interlock/certify` refuses a report of a clear way that its own prediction does not confirm; a negative distance is refused.
+
+### Added
+
+- `--accept-commanded-state`, and the settings `dryrun.max_duration_ms`, `require_start_position`, `start_tolerance` and `start_max_age_ms`.
+- A dry run answers with `context` and `context_signature`: the digests of the files it was computed with and the positions that completed the samples. The signed text of the verdict is unchanged.
+
 ### Changed
 
 - The README files in the eight languages state the current number of automated tests, 363.

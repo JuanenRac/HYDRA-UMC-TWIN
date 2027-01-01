@@ -163,6 +163,7 @@ HTTP API 的 `?workspace=` 覆盖默认限制在所提供的工作区内，因�
 | `--twin-config FILE` | none | 下列路由的配置：URDF、新鲜度、限制、漂移阈值、日志、数据湖 |
 | `--poses` | off | 启用 `GET /twin/poses`（需要 `--twin-config`、签名密钥和令牌） |
 | `--dryrun` | off | 启用 `POST /dryrun/trajectory`，它为轨迹签署裁决 |
+| `--accept-commanded-state` | off | 在认证和通过试运行时也接受 `commanded` 位置 |
 | `--drift` | off | 启用 `POST /drift/observe` 和 `GET /drift`，即真实与仿真之间的漂移监视器 |
 | `--drift-datalake` | off | 同时把每次漂移观测发送到 HYDRA-UMC-DATALAKE（回环地址上的明文 HTTP，或使用配置中指定证书的 HTTPS） |
 | `--uav-input` | off | 启用 `POST /twin/uav` 和 `GET /twin/uav`，即无人载具位置与姿态的输入（需要 `--twin-config`、签名密钥和令牌） |
@@ -282,6 +283,7 @@ HYDRA-UMC-TWIN/
 │   ├── collision.rs                 碰撞预测（`POST /predict/collision`，默认关闭）：询问 PHYSICS-REPLICA，仅供参考
 │   ├── server.rs                    简洁的 JSON/HTTP 接口(tiny_http,阻塞式,无异步运行时)
 │   └── main.rs                      入口点 + 真实的 `family-status`/`family-sync` 子命令
+├── vendor/                          限制客户端可占用资源的 tiny_http
 ├── schemas/                         随附的 SDK 契约 JSON 模式
 ├── docs/                            文档与物理调参
 ├── images/                          README 横幅和截图

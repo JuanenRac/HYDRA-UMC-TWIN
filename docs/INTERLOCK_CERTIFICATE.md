@@ -37,6 +37,12 @@ source of the report. What the certificate does add is that the report was not w
 `key_id` is the first 8 bytes of the public key in hexadecimal. `nonce` is 32 hexadecimal characters from the system's randomness.
 `distance_m` of infinity ("nothing in range") is signed as the largest finite number, since infinity has no text form.
 
+## What the twin checks before it signs
+
+A negative `distance_m` is a `400`. With `--collision-predict`, a report with `collision_imminent: false` is signed only if the prediction
+of the twin, from the present position to the one of the report, also finds no contact: a predicted contact is a `409`, and a prediction
+that cannot be made is its own error status. With `--require-fresh-state-ms`, the joint needs a recent `measured` position.
+
 ## What is signed
 
 Eight lines joined by `\n`, no trailing newline:

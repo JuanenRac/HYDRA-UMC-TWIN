@@ -39,12 +39,22 @@ fn p(path: &Path) -> String {
 }
 
 #[test]
-fn no_arguments_or_an_unknown_command_print_the_identity() {
-    for args in [vec![], vec!["nonsense"]] {
-        let (code, stdout, _) = run(&args);
-        assert_eq!(code, Some(0));
-        assert!(stdout.starts_with("HYDRA-UMC-TWIN v"), "{stdout}");
-        assert!(stdout.contains("Digital Twin integration hub"), "{stdout}");
+fn no_arguments_print_the_identity() {
+    let (code, stdout, _) = run(&[]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.starts_with("HYDRA-UMC-TWIN v"), "{stdout}");
+    assert!(stdout.contains("Digital Twin integration hub"), "{stdout}");
+}
+
+#[test]
+fn an_unknown_command_or_a_misspelled_option_ends_with_status_2() {
+    for args in [
+        vec!["nonsense"],
+        vec!["serve", "--require-fresh-state", "500"],
+        vec!["family-status", "--workpace", "."],
+    ] {
+        let (code, _, stderr) = run(&args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
     }
 }
 

@@ -1037,3 +1037,43 @@ fn a_real_serve_without_a_key_answers_the_family_reports() {
     let (status, _) = get(port, "/nowhere");
     assert_eq!(status, 404);
 }
+
+#[test]
+fn an_https_data_lake_is_started_with_the_certificate_of_its_file() {
+    let dir = std::env::temp_dir().join(format!("twin-main-ca-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ca.pem"),
+        crate::test_cert::self_signed("127.0.0.1").pem,
+    )
+    .unwrap();
+    let config = dir.join("twin.json");
+    std::fs::write(
+        &config,
+        r#"{"drift":{"datalake":{"url":"https://127.0.0.1:9","ca_file":"ca.pem"}}}"#,
+    )
+    .unwrap();
+    let extras = load_twin(
+        &args(&[
+            "--drift",
+            "--drift-datalake",
+            "--twin-config",
+            &config.to_string_lossy(),
+        ]),
+        &dir,
+        true,
+    );
+    assert!(extras.is_ok(), "{:?}", extras.err());
+}
+
+#[test]
+fn a_misspelled_option_is_a_problem_and_not_silence() {
+    let problem = |command: &str, items: &[&str]| crate::argument_problem(command, &args(items));
+    assert!(problem("serve", &["--require-fresh-state", "500"]).is_some());
+    assert!(problem("serve", &["--port"]).is_some());
+    assert!(problem("serve", &["stray"]).is_some());
+    assert!(problem("sevre", &[]).is_some());
+    assert!(problem("serve", &["--require-fresh-state-ms", "500", "--dryrun"]).is_none());
+    assert!(problem("sweep", &["plan.json", "--format", "csv"]).is_none());
+    assert!(problem("validate-state", &["state.json"]).is_none());
+}

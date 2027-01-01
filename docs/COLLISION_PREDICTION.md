@@ -45,7 +45,9 @@ Content-Type: application/json
 
 A state names the joints that move. The joints it leaves out are taken from the
 last positions that the bridge reported to `POST /interlock/state` (commanded or
-measured). A joint that neither the state nor the reports have is a `422`: an
+measured). With one state only, the present position of its joints (a report no older than `--collision-base-max-age-ms`) is put in
+front of it, so the way there is checked and not only the posture at the end; `path_checked` is `false` when it is not known. A joint
+that neither the state nor the reports have is a `422`: an
 unknown position is never read as zero. The same rules as the other `POST`
 routes apply: a request with an `Origin` header, one not declared as JSON and a
 body over 64 KiB are refused.
@@ -55,7 +57,7 @@ body over 64 KiB are refused.
 `200` with the object of the prediction (`collision`, `level` of `clear`,
 `warning` or `danger`, `self_collision`, the first `hits`, `min_clearance_m`,
 `samples`, `outside_limits`; see the documentation of PHYSICS-REPLICA) plus
-`reported_joints`, the number of joints the twin had a report for.
+`reported_joints`, the number of joints the twin had a report for, `reported_sources`, the origin of each one, and `path_checked`.
 
 | status | meaning |
 |--------|---------|
