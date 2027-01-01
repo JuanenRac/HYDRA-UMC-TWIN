@@ -24,7 +24,7 @@
 
 ### Changed
 
-- The README files in the eight languages state the current number of automated tests, 363.
+- The README files in the eight languages state the current number of automated tests, 383.
 
 ### Added
 
